@@ -158,9 +158,14 @@ pub struct CompletionRequest {
     pub messages: Vec<Message>,
 }
 
+/// Token counts for one completion, normalized across providers.
 #[derive(Debug, Clone, Default)]
 pub struct Usage {
+    /// All input tokens, including the cached ones counted below.
     pub prompt_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    /// All output tokens, including any reasoning tokens.
     pub completion_tokens: u64,
     pub total_tokens: u64,
 }
@@ -281,6 +286,7 @@ mod tests {
                 prompt_tokens: 12,
                 completion_tokens: 8,
                 total_tokens: 20,
+                ..Usage::default()
             })
         }
     }

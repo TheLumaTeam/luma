@@ -4,6 +4,7 @@ use futures_util::StreamExt;
 use reqwest::Client;
 use serde::Serialize;
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::{debug, error, info};
 
 use std::sync::{Arc, Mutex};
@@ -20,6 +21,7 @@ pub struct OpenAICompatibleModel {
     model: String,
     api_key: Option<String>,
     usage: Arc<Mutex<Option<Usage>>>,
+    usage_option_rejected: Arc<AtomicBool>,
 }
 
 impl OpenAICompatibleModel {
@@ -36,7 +38,23 @@ impl OpenAICompatibleModel {
             model: model.into(),
             api_key,
             usage: Arc::new(Mutex::new(None)),
+            usage_option_rejected: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    async fn send(&self, body: &ChatRequest) -> Result<reqwest::Response> {
+        let mut request = self.client.post(&self.endpoint).json(body);
+
+        if let Some(key) = &self.api_key
+            && !key.trim().is_empty()
+        {
+            request = request.bearer_auth(key);
+        }
+
+        request
+            .send()
+            .await
+            .map_err(|error| anyhow!("Failed to connect to model provider: {error}"))
     }
 }
 
@@ -60,6 +78,13 @@ struct ChatRequest {
     model: String,
     messages: Vec<ApiMessage>,
     stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_options: Option<StreamOptions>,
+}
+
+#[derive(Serialize, Clone, Copy)]
+struct StreamOptions {
+    include_usage: bool,
 }
 
 #[derive(Serialize)]
@@ -169,6 +194,12 @@ fn parse_usage_event(event: &str) -> Option<Usage> {
             if prompt_tokens > 0 || completion_tokens > 0 || total_tokens > 0 {
                 return Some(Usage {
                     prompt_tokens,
+                    cache_read_tokens: usage["prompt_tokens_details"]["cached_tokens"]
+                        .as_u64()
+                        .unwrap_or(0),
+                    cache_write_tokens: usage["prompt_tokens_details"]["cache_write_tokens"]
+                        .as_u64()
+                        .unwrap_or(0),
                     completion_tokens,
                     total_tokens,
                 });
@@ -206,24 +237,28 @@ impl Model for OpenAICompatibleModel {
             })
             .collect();
 
-        let body = ChatRequest {
+        let mut body = ChatRequest {
             model: self.model.clone(),
             messages,
             stream: true,
+            stream_options: (!self.usage_option_rejected.load(Ordering::Relaxed)).then_some(
+                StreamOptions {
+                    include_usage: true,
+                },
+            ),
         };
 
-        let mut request = self.client.post(&self.endpoint).json(&body);
+        let mut response = self.send(&body).await?;
 
-        if let Some(key) = &self.api_key
-            && !key.trim().is_empty()
-        {
-            request = request.bearer_auth(key);
+        // Some compatible servers reject unknown fields, not always by name.
+        // Retry once without the option, and remember only if that fixes it.
+        if body.stream_options.is_some() && matches!(response.status().as_u16(), 400 | 422) {
+            body.stream_options = None;
+            response = self.send(&body).await?;
+            if response.status().is_success() {
+                self.usage_option_rejected.store(true, Ordering::Relaxed);
+            }
         }
-
-        let response = request
-            .send()
-            .await
-            .map_err(|error| anyhow!("Failed to connect to model provider: {error}"))?;
 
         let status = response.status();
 
@@ -332,5 +367,85 @@ impl Model for OpenAICompatibleModel {
 
     fn usage(&self) -> Option<Usage> {
         self.usage.lock().ok().and_then(|usage| usage.clone())
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+    use axum::{Router, http::StatusCode, routing::post};
+    use futures_util::StreamExt;
+    use std::sync::{Arc, Mutex};
+
+    const REPLY: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}],\"usage\":null}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":90,\"completion_tokens\":7,\"total_tokens\":97,\"prompt_tokens_details\":{\"cached_tokens\":64,\"cache_write_tokens\":8}}}\n\ndata: [DONE]\n\n";
+
+    /// Serve a provider that records each request body. A strict provider
+    /// rejects `stream_options`.
+    async fn provider(strict: bool) -> (OpenAICompatibleModel, Arc<Mutex<Vec<Value>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let record = seen.clone();
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |body: String| {
+                let record = record.clone();
+                async move {
+                    let body: Value = serde_json::from_str(&body).unwrap();
+                    let rejected = strict && body.get("stream_options").is_some();
+                    record.lock().unwrap().push(body);
+                    if rejected {
+                        (StatusCode::BAD_REQUEST, "unknown field: stream_options")
+                    } else {
+                        (StatusCode::OK, REPLY)
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let model = OpenAICompatibleModel::new(
+            format!("http://{address}/v1"),
+            "test-model".to_string(),
+            None,
+        );
+        (model, seen)
+    }
+
+    async fn run(model: &OpenAICompatibleModel) -> String {
+        let mut stream = model
+            .stream(CompletionRequest { messages: vec![] })
+            .await
+            .unwrap();
+        let mut text = String::new();
+        while let Some(chunk) = stream.next().await {
+            text.push_str(&chunk.unwrap());
+        }
+        text
+    }
+
+    #[tokio::test]
+    async fn asks_for_usage_and_reads_cached_tokens() {
+        let (model, seen) = provider(false).await;
+        assert_eq!(run(&model).await, "hi");
+        assert_eq!(
+            seen.lock().unwrap()[0]["stream_options"]["include_usage"],
+            true
+        );
+        let usage = model.usage().unwrap();
+        assert_eq!(usage.prompt_tokens, 90);
+        assert_eq!(usage.completion_tokens, 7);
+        assert_eq!(usage.cache_read_tokens, 64);
+        assert_eq!(usage.cache_write_tokens, 8);
+    }
+
+    #[tokio::test]
+    async fn retries_without_usage_option_when_the_provider_rejects_it() {
+        let (model, seen) = provider(true).await;
+        assert_eq!(run(&model).await, "hi");
+        assert_eq!(run(&model).await, "hi");
+        let seen = seen.lock().unwrap();
+        // Rejected once, then remembered for later calls.
+        assert_eq!(seen.len(), 3);
+        assert!(seen[2].get("stream_options").is_none());
     }
 }
