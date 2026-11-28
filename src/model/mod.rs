@@ -5,7 +5,7 @@ pub mod openai;
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use crate::{config::ModelConfig, context::Message};
 
@@ -13,16 +13,65 @@ pub use openai::OpenAICompatibleModel;
 
 pub type ModelStream = BoxStream<'static, Result<String>>;
 
+/// One completion that reached a provider, and what it reported.
+#[derive(Debug, Clone)]
+pub struct CallUsage {
+    pub provider: String,
+    pub model: String,
+    /// `None` when the provider reported no usage.
+    pub usage: Option<Usage>,
+}
+
+type Meter = Arc<Mutex<Vec<CallUsage>>>;
+
+#[derive(Clone)]
+struct Active {
+    model: Arc<dyn Model>,
+    provider: String,
+    name: String,
+}
+
+/// Records a call when its stream ends or is abandoned.
+struct Recorder {
+    active: Active,
+    meter: Meter,
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        self.meter
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(CallUsage {
+                provider: self.active.provider.clone(),
+                model: self.active.name.clone(),
+                usage: self.active.model.usage(),
+            });
+    }
+}
+
 /// A model handle whose implementation can be replaced while the core stays alive.
+///
+/// Every clone shares one meter, so no caller can make an uncounted call.
 #[derive(Clone)]
 pub struct DynamicModel {
-    current: Arc<RwLock<Arc<dyn Model>>>,
+    current: Arc<RwLock<Active>>,
+    meter: Meter,
 }
 
 impl DynamicModel {
     pub fn new(config: &ModelConfig) -> Self {
+        Self::wrap(create_model(config), &config.provider, &config.name)
+    }
+
+    fn wrap(model: Box<dyn Model>, provider: &str, name: &str) -> Self {
         Self {
-            current: Arc::new(RwLock::new(Arc::from(create_model(config)))),
+            current: Arc::new(RwLock::new(Active {
+                model: Arc::from(model),
+                provider: provider.to_owned(),
+                name: name.to_owned(),
+            })),
+            meter: Meter::default(),
         }
     }
 
@@ -30,7 +79,11 @@ impl DynamicModel {
         *self
             .current
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::from(create_model(config));
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Active {
+            model: Arc::from(create_model(config)),
+            provider: config.provider.clone(),
+            name: config.name.clone(),
+        };
     }
 }
 
@@ -39,30 +92,45 @@ impl Model for DynamicModel {
     async fn stream(&self, request: CompletionRequest) -> Result<ModelStream> {
         // Clone the active implementation before awaiting so switching models
         // never waits for an in-flight response stream to finish.
-        let model = self
+        let active = self
             .current
             .read()
             .map_err(|_| anyhow!("active model lock is poisoned"))?
             .clone();
+        let model = active.model.clone();
         const MAX_ATTEMPTS: usize = 3;
         let messages = request.messages;
         let (stream, attempt) = open_with_retries(model.clone(), messages.clone(), 1).await?;
 
         // A failed stream can be restarted only before any text has escaped
         // to the caller. Once output is emitted, retrying would duplicate it.
+        let recorder = Recorder {
+            active,
+            meter: self.meter.clone(),
+        };
         let output = futures_util::stream::unfold(
-            (stream, model, messages, attempt, false),
-            |(mut stream, model, messages, mut attempt, emitted)| async move {
+            (stream, model, messages, attempt, false, recorder),
+            |(mut stream, model, messages, mut attempt, emitted, recorder)| async move {
                 loop {
                     match stream.next().await {
                         Some(Ok(chunk)) => {
-                            return Some((Ok(chunk), (stream, model, messages, attempt, true)));
+                            return Some((
+                                Ok(chunk),
+                                (stream, model, messages, attempt, true, recorder),
+                            ));
                         }
                         Some(Err(error))
                             if !emitted
                                 && attempt < MAX_ATTEMPTS
                                 && is_retryable_provider_error(&error.to_string()) =>
                         {
+                            // The failed attempt may already have been billed.
+                            if model.usage().is_some() {
+                                drop(Recorder {
+                                    active: recorder.active.clone(),
+                                    meter: recorder.meter.clone(),
+                                });
+                            }
                             match open_with_retries(model.clone(), messages.clone(), attempt + 1)
                                 .await
                             {
@@ -73,13 +141,16 @@ impl Model for DynamicModel {
                                 Err(retry_error) => {
                                     return Some((
                                         Err(retry_error),
-                                        (stream, model, messages, MAX_ATTEMPTS, true),
+                                        (stream, model, messages, MAX_ATTEMPTS, true, recorder),
                                     ));
                                 }
                             }
                         }
                         Some(Err(error)) => {
-                            return Some((Err(error), (stream, model, messages, attempt, true)));
+                            return Some((
+                                Err(error),
+                                (stream, model, messages, attempt, true, recorder),
+                            ));
                         }
                         None => return None,
                     }
@@ -90,7 +161,16 @@ impl Model for DynamicModel {
     }
 
     fn usage(&self) -> Option<Usage> {
-        self.current.read().ok()?.usage()
+        self.current.read().ok()?.model.usage()
+    }
+
+    fn take_calls(&self) -> Vec<CallUsage> {
+        std::mem::take(
+            &mut *self
+                .meter
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
     }
 }
 
@@ -177,6 +257,11 @@ pub trait Model: Send + Sync {
     fn usage(&self) -> Option<Usage> {
         None
     }
+
+    /// Calls finished since the last time they were taken.
+    fn take_calls(&self) -> Vec<CallUsage> {
+        Vec::new()
+    }
 }
 
 pub fn create_model(config: &ModelConfig) -> Box<dyn Model> {
@@ -219,7 +304,12 @@ mod retry_tests {
             attempts: AtomicUsize::new(0),
         });
         let model = DynamicModel {
-            current: Arc::new(RwLock::new(provider.clone())),
+            current: Arc::new(RwLock::new(Active {
+                model: provider.clone(),
+                provider: String::new(),
+                name: String::new(),
+            })),
+            meter: Meter::default(),
         };
 
         let mut output = model
@@ -266,6 +356,10 @@ where
     fn usage(&self) -> Option<Usage> {
         (**self).usage()
     }
+
+    fn take_calls(&self) -> Vec<CallUsage> {
+        (**self).take_calls()
+    }
 }
 
 #[cfg(test)]
@@ -294,11 +388,94 @@ mod tests {
     #[test]
     fn dynamic_model_forwards_usage_from_the_active_provider() {
         let model = DynamicModel {
-            current: Arc::new(RwLock::new(Arc::new(UsageModel))),
+            current: Arc::new(RwLock::new(Active {
+                model: Arc::new(UsageModel),
+                provider: String::new(),
+                name: String::new(),
+            })),
+            meter: Meter::default(),
         };
         let usage = model.usage().unwrap();
         assert_eq!(usage.prompt_tokens, 12);
         assert_eq!(usage.completion_tokens, 8);
         assert_eq!(usage.total_tokens, 20);
+    }
+}
+
+#[cfg(test)]
+mod meter_tests {
+    use super::*;
+    use futures_util::stream;
+
+    /// Reports `reply` tokens for each call, or nothing when `reply` is 0.
+    struct Counted {
+        reply: u64,
+        usage: Mutex<Option<Usage>>,
+    }
+
+    #[async_trait]
+    impl Model for Counted {
+        async fn stream(&self, _request: CompletionRequest) -> Result<ModelStream> {
+            *self.usage.lock().unwrap() = (self.reply > 0).then(|| Usage {
+                completion_tokens: self.reply,
+                ..Usage::default()
+            });
+            Ok(Box::pin(stream::iter([Ok("a".into()), Ok("b".into())])))
+        }
+
+        fn usage(&self) -> Option<Usage> {
+            self.usage.lock().unwrap().clone()
+        }
+    }
+
+    fn metered(reply: u64) -> DynamicModel {
+        DynamicModel::wrap(
+            Box::new(Counted {
+                reply,
+                usage: Mutex::new(None),
+            }),
+            "test-provider",
+            "test-model",
+        )
+    }
+
+    async fn open(model: &DynamicModel) -> ModelStream {
+        model
+            .stream(CompletionRequest { messages: vec![] })
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn every_call_is_recorded_once_across_clones() {
+        let model = metered(5);
+        let clone = model.clone();
+        for handle in [&model, &clone] {
+            let mut output = open(handle).await;
+            while output.next().await.is_some() {}
+        }
+        let calls = model.take_calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].provider, "test-provider");
+        assert_eq!(calls[0].model, "test-model");
+        assert_eq!(calls[0].usage.as_ref().unwrap().completion_tokens, 5);
+        assert!(model.take_calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_call_is_still_recorded() {
+        let model = metered(5);
+        let mut output = open(&model).await;
+        output.next().await;
+        assert!(model.take_calls().is_empty(), "still in flight");
+        drop(output);
+        assert_eq!(model.take_calls().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_call_without_provider_usage_is_marked_missing() {
+        let model = metered(0);
+        drop(open(&model).await);
+        assert!(model.take_calls()[0].usage.is_none());
     }
 }

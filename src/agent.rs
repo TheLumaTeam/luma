@@ -12,7 +12,7 @@ use crate::{
     context::{Context, Message, MessageRole},
     event::{AgentEvent, AgentStatus},
     history::{History, HistoryMessage},
-    model::{CompletionRequest, Model},
+    model::{CallUsage, CompletionRequest, Model},
     react::{ReActAction, ReActTrait},
     runtime::{PermissionDecision, PermissionProfile},
     safety::{self, AutoMode},
@@ -50,6 +50,22 @@ const OUTPUT_COST_PER_MILLION: f64 = 15.0;
 fn calculate_cost(prompt_tokens: u64, completion_tokens: u64) -> f64 {
     (prompt_tokens as f64 / 1_000_000.0) * INPUT_COST_PER_MILLION
         + (completion_tokens as f64 / 1_000_000.0) * OUTPUT_COST_PER_MILLION
+}
+
+pub(crate) fn usage_event(call: CallUsage) -> AgentEvent {
+    let reported = call.usage.is_some();
+    let usage = call.usage.unwrap_or_default();
+    AgentEvent::Usage {
+        prompt_tokens: usage.prompt_tokens,
+        completion_tokens: usage.completion_tokens,
+        total_tokens: usage.total_tokens,
+        cost_usd: calculate_cost(usage.prompt_tokens, usage.completion_tokens),
+        cache_read_tokens: usage.cache_read_tokens,
+        cache_write_tokens: usage.cache_write_tokens,
+        provider: call.provider,
+        model: call.model,
+        reported,
+    }
 }
 
 fn checkpoint_now() -> u64 {
@@ -1064,7 +1080,17 @@ where
         self.finish(tx, cancel).await
     }
 
+    /// Report every model call made since the last report.
+    async fn emit_usage(&self, tx: &Sender<AgentEvent>) -> Result<()> {
+        for call in self.model.take_calls() {
+            tx.send(usage_event(call)).await?;
+        }
+        Ok(())
+    }
+
     async fn finish(&self, tx: &Sender<AgentEvent>, cancel: &CancellationToken) -> Result<()> {
+        // Listeners stop at Finished, so report calls that are still pending.
+        self.emit_usage(tx).await?;
         if cancel.is_cancelled() {
             tx.send(AgentEvent::Cancelled).await?;
         }
@@ -1292,17 +1318,7 @@ where
             response = safe_response;
         }
 
-        if let Some(usage) = self.model.usage() {
-            let cost = calculate_cost(usage.prompt_tokens, usage.completion_tokens);
-
-            tx.send(AgentEvent::Usage {
-                prompt_tokens: usage.prompt_tokens,
-                completion_tokens: usage.completion_tokens,
-                total_tokens: usage.total_tokens,
-                cost_usd: cost,
-            })
-            .await?;
-        }
+        self.emit_usage(tx).await?;
 
         let _elapsed = started.elapsed();
 
@@ -1460,15 +1476,7 @@ project structure, dependencies, or test results.
 
             let _react_elapsed = action_started.elapsed();
 
-            if let Some(usage) = self.model.usage() {
-                tx.send(AgentEvent::Usage {
-                    prompt_tokens: usage.prompt_tokens,
-                    completion_tokens: usage.completion_tokens,
-                    total_tokens: usage.total_tokens,
-                    cost_usd: calculate_cost(usage.prompt_tokens, usage.completion_tokens),
-                })
-                .await?;
-            }
+            self.emit_usage(tx).await?;
 
             match action {
                 // --------------------------------------------------------

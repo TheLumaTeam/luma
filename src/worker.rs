@@ -765,6 +765,14 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
             }
         }
     }
+    // The title, and anything the agent could not report, is still metered.
+    for call in title_model.take_calls() {
+        write_worker_output(
+            &mut stdout,
+            WorkerOutput::Event(crate::agent::usage_event(call)),
+        )
+        .await?;
+    }
     write_worker_output(&mut stdout, WorkerOutput::Done).await?;
     result
 }

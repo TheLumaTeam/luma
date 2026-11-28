@@ -1358,6 +1358,7 @@ impl Session {
                 completion_tokens,
                 total_tokens,
                 cost_usd,
+                ..
             } => {
                 self.state
                     .usage
@@ -2136,6 +2137,11 @@ mod tests {
             completion_tokens: 5,
             total_tokens: 15,
             cost_usd: 0.25,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            provider: String::new(),
+            model: String::new(),
+            reported: true,
         });
 
         assert!(session.advance(before).is_none());
@@ -2354,12 +2360,22 @@ mod tests {
             completion_tokens: 5,
             total_tokens: 15,
             cost_usd: 0.5,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            provider: String::new(),
+            model: String::new(),
+            reported: true,
         });
         session.handle_event(AgentEvent::Usage {
             prompt_tokens: 1,
             completion_tokens: 1,
             total_tokens: 2,
             cost_usd: 0.25,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            provider: String::new(),
+            model: String::new(),
+            reported: true,
         });
 
         let usage = session.state().usage;

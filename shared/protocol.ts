@@ -438,7 +438,7 @@ export type AgentEvent =
   | { type: "QuestionRequired"; data: { question_id: string; prompt: string; choices: string[] } }
   | { type: "SystemMessage"; data: string }
   | { type: "Error"; data: string }
-  | { type: "Usage"; data: { prompt_tokens: number; completion_tokens: number; total_tokens: number; cost_usd: number } }
+  | { type: "Usage"; data: { prompt_tokens: number; completion_tokens: number; total_tokens: number; cost_usd: number; cache_read_tokens?: number; cache_write_tokens?: number; provider?: string; model?: string; reported?: boolean } }
   | { type: "Finished" }
   | { type: "ToolProgress"; data: { name: string; output: string; progress_percent: number | null } }
   | { type: "SessionInfo"; data: { workspace: string; model: string; provider: string; tool_count: number; messages_count: number } }

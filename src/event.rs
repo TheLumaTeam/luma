@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+fn reported_by_default() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum AgentEvent {
@@ -71,6 +75,17 @@ pub enum AgentEvent {
         completion_tokens: u64,
         total_tokens: u64,
         cost_usd: f64,
+        #[serde(default)]
+        cache_read_tokens: u64,
+        #[serde(default)]
+        cache_write_tokens: u64,
+        #[serde(default)]
+        provider: String,
+        #[serde(default)]
+        model: String,
+        /// False when the provider sent no usage, so the counts are unknown.
+        #[serde(default = "reported_by_default")]
+        reported: bool,
     },
 
     ContextUsage {
