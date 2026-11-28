@@ -1770,7 +1770,7 @@ project structure, dependencies, or test results.
                 _ = cancel.cancelled() => {
                     tx.send(AgentEvent::ToolFinished {
                         name: name.to_owned(),
-                        duration_ms: started.elapsed().as_millis(),
+                        duration_ms: started.elapsed().as_millis() as u64,
                         failed: true,
                         diff: None,
                         output: None,
@@ -1796,7 +1796,7 @@ project structure, dependencies, or test results.
                 let message = format!("Failed to run tool\n{name}: {error}");
                 tx.send(AgentEvent::ToolFinished {
                     name: name.to_owned(),
-                    duration_ms: started.elapsed().as_millis(),
+                    duration_ms: started.elapsed().as_millis() as u64,
                     failed: true,
                     diff: None,
                     output: None,
@@ -1812,7 +1812,7 @@ project structure, dependencies, or test results.
         if cancel.is_cancelled() {
             tx.send(AgentEvent::ToolFinished {
                 name: name.to_owned(),
-                duration_ms: started.elapsed().as_millis(),
+                duration_ms: started.elapsed().as_millis() as u64,
                 failed: true,
                 diff: None,
                 output: None,
@@ -1823,7 +1823,7 @@ project structure, dependencies, or test results.
         }
         tx.send(AgentEvent::ToolFinished {
             name: name.to_owned(),
-            duration_ms: started.elapsed().as_millis(),
+            duration_ms: started.elapsed().as_millis() as u64,
             failed,
             diff: tool_diff,
             output: Some(crate::event::display_excerpt(&result)),

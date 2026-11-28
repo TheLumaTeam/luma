@@ -30,7 +30,7 @@ pub enum AgentEvent {
 
     ToolFinished {
         name: String,
-        duration_ms: u128,
+        duration_ms: u64,
         failed: bool,
         #[serde(default)]
         diff: Option<String>,
@@ -304,6 +304,18 @@ mod tests {
             value["data"]["diff"],
             "--- a/file.rs\n+++ b/file.rs\n-old\n+new"
         );
+    }
+
+    /// The gateway reads worker events through a `Value`.
+    #[test]
+    fn tool_finished_survives_the_trip_from_worker_to_gateway() {
+        let line = r#"{"type":"ToolFinished","data":{"name":"list_directory","duration_ms":3,"failed":false,"diff":null}}"#;
+        let value: serde_json::Value = serde_json::from_str(line).unwrap();
+        let event = serde_json::from_value::<AgentEvent>(value).unwrap();
+        assert!(matches!(
+            event,
+            AgentEvent::ToolFinished { duration_ms: 3, .. }
+        ));
     }
 
     #[test]
