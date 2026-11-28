@@ -34,7 +34,6 @@ type Props = {
   onAnswer: (questionId: string, answer: string) => void;
   onCancelQuestion: () => void;
   onCancelRequest: () => void;
-  disabled?: boolean;
   commands: CommandDescriptor[];
 };
 
@@ -55,7 +54,6 @@ export function Composer({
   onAnswer,
   onCancelQuestion,
   onCancelRequest,
-  disabled = false,
   commands,
 }: Props) {
   const [cursor, setCursor] = useState(value.length);
@@ -104,7 +102,7 @@ export function Composer({
   };
 
   useTerminalMouse(rootElement, (event, contains) => {
-    if (event.action !== "press" || event.button !== 0 || disabled) return;
+    if (event.action !== "press" || event.button !== 0) return;
     const attachmentIndex = attachmentElements.current.findIndex((element) => contains(element));
     if (attachmentIndex >= 0) {
       onRemoveAttachment(attachmentIndex);
@@ -140,7 +138,6 @@ export function Composer({
 
   useInput(
     (input, key) => {
-      if (disabled) return;
       if (isTerminalControlInput(input)) return;
       if (attachmentMode && key.escape) {
         onCancelAttachment();
@@ -300,7 +297,6 @@ export function Composer({
         setSelectedSuggestion(0);
       }
     },
-    { isActive: !disabled },
   );
 
   const beforeCursor = value.slice(0, cursor);
@@ -337,7 +333,7 @@ export function Composer({
             index={highlighted}
             onIndexChange={setSelectedSuggestion}
             onActivate={complete}
-            active={!disabled}
+            active
             // Enter and Tab depend on what is typed, so keys are read above.
             keys={false}
             maxRows={7}
@@ -373,9 +369,7 @@ export function Composer({
           {value ? (
             <>
               {value.slice(0, cursor)}
-              {disabled ? (
-                under
-              ) : under && under !== "\n" ? (
+              {under && under !== "\n" ? (
                 <Text inverse color={cursorColor}>{under}</Text>
               ) : (
                 <>
@@ -387,7 +381,7 @@ export function Composer({
             </>
           ) : (
             <>
-              {disabled ? " " : block}
+              {block}
               {placeholder ? <Text color={theme.faint}> {placeholder}</Text> : null}
             </>
           )}
