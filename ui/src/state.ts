@@ -58,6 +58,7 @@ export interface UiState {
     completion_tokens: number;
     total_tokens: number;
     cost_usd_micros: number;
+    unpriced_calls?: number;
   };
   lastPromptTokens: number | null;
   status: Status;

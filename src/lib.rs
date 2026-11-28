@@ -18,6 +18,7 @@ pub mod logging;
 pub mod mcp;
 pub mod model;
 pub mod plugins;
+pub mod pricing;
 pub mod protocol;
 pub mod provider;
 pub mod react;

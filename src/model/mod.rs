@@ -7,7 +7,11 @@ use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use std::sync::{Arc, Mutex, RwLock};
 
-use crate::{config::ModelConfig, context::Message};
+use crate::{
+    config::ModelConfig,
+    context::Message,
+    pricing::{self, ModelPrice},
+};
 
 pub use openai::OpenAICompatibleModel;
 
@@ -20,6 +24,8 @@ pub struct CallUsage {
     pub model: String,
     /// `None` when the provider reported no usage.
     pub usage: Option<Usage>,
+    /// `None` when usage is missing or the model has no price.
+    pub cost_usd: Option<f64>,
 }
 
 type Meter = Arc<Mutex<Vec<CallUsage>>>;
@@ -35,17 +41,28 @@ struct Active {
 struct Recorder {
     active: Active,
     meter: Meter,
+    prices: Arc<[ModelPrice]>,
 }
 
 impl Drop for Recorder {
     fn drop(&mut self) {
+        let usage = self.active.model.usage();
+        let cost_usd = usage.as_ref().and_then(|usage| {
+            pricing::cost(
+                &self.prices,
+                &self.active.provider,
+                &self.active.name,
+                usage,
+            )
+        });
         self.meter
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push(CallUsage {
                 provider: self.active.provider.clone(),
                 model: self.active.name.clone(),
-                usage: self.active.model.usage(),
+                usage,
+                cost_usd,
             });
     }
 }
@@ -57,9 +74,16 @@ impl Drop for Recorder {
 pub struct DynamicModel {
     current: Arc<RwLock<Active>>,
     meter: Meter,
+    prices: Arc<[ModelPrice]>,
 }
 
 impl DynamicModel {
+    /// Price each call from the user's `[[pricing]]` entries.
+    pub fn with_prices(mut self, prices: &[ModelPrice]) -> Self {
+        self.prices = prices.into();
+        self
+    }
+
     pub fn new(config: &ModelConfig) -> Self {
         Self::wrap(create_model(config), &config.provider, &config.name)
     }
@@ -72,6 +96,7 @@ impl DynamicModel {
                 name: name.to_owned(),
             })),
             meter: Meter::default(),
+            prices: Arc::new([]),
         }
     }
 
@@ -107,6 +132,7 @@ impl Model for DynamicModel {
         let recorder = Recorder {
             active,
             meter: self.meter.clone(),
+            prices: self.prices.clone(),
         };
         let output = futures_util::stream::unfold(
             (stream, model, messages, attempt, false, recorder),
@@ -129,6 +155,7 @@ impl Model for DynamicModel {
                                 drop(Recorder {
                                     active: recorder.active.clone(),
                                     meter: recorder.meter.clone(),
+                                    prices: recorder.prices.clone(),
                                 });
                             }
                             match open_with_retries(model.clone(), messages.clone(), attempt + 1)
@@ -310,6 +337,7 @@ mod retry_tests {
                 name: String::new(),
             })),
             meter: Meter::default(),
+            prices: Arc::new([]),
         };
 
         let mut output = model
@@ -394,6 +422,7 @@ mod tests {
                 name: String::new(),
             })),
             meter: Meter::default(),
+            prices: Arc::new([]),
         };
         let usage = model.usage().unwrap();
         assert_eq!(usage.prompt_tokens, 12);
@@ -460,6 +489,21 @@ mod meter_tests {
         assert_eq!(calls[0].model, "test-model");
         assert_eq!(calls[0].usage.as_ref().unwrap().completion_tokens, 5);
         assert!(model.take_calls().is_empty());
+        assert_eq!(calls[0].cost_usd, None, "no price was configured");
+    }
+
+    #[tokio::test]
+    async fn calls_are_priced_from_the_configured_rates() {
+        let model = metered(1_000_000).with_prices(&[ModelPrice {
+            provider: None,
+            model: "test-model".into(),
+            input_per_million: 1.0,
+            output_per_million: 2.0,
+            cache_read_per_million: None,
+            cache_write_per_million: None,
+        }]);
+        drop(open(&model).await);
+        assert_eq!(model.take_calls()[0].cost_usd, Some(2.0));
     }
 
     #[tokio::test]

@@ -257,6 +257,10 @@ pub struct UsageStats {
 
     /// Cost in millionths of a dollar, to keep it exactly representable.
     pub cost_usd_micros: u64,
+
+    /// Calls whose cost is unknown, so the total above is a lower bound.
+    #[serde(default)]
+    pub unpriced_calls: u64,
 }
 
 impl UsageStats {
@@ -1358,8 +1362,10 @@ impl Session {
                 completion_tokens,
                 total_tokens,
                 cost_usd,
+                priced,
                 ..
             } => {
+                self.state.usage.unpriced_calls += u64::from(!priced);
                 self.state
                     .usage
                     .add(prompt_tokens, completion_tokens, total_tokens, cost_usd);
@@ -2141,6 +2147,7 @@ mod tests {
             cache_write_tokens: 0,
             provider: String::new(),
             model: String::new(),
+            priced: true,
             reported: true,
         });
 
@@ -2364,6 +2371,7 @@ mod tests {
             cache_write_tokens: 0,
             provider: String::new(),
             model: String::new(),
+            priced: true,
             reported: true,
         });
         session.handle_event(AgentEvent::Usage {
@@ -2375,6 +2383,7 @@ mod tests {
             cache_write_tokens: 0,
             provider: String::new(),
             model: String::new(),
+            priced: true,
             reported: true,
         });
 

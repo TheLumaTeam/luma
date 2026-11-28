@@ -150,6 +150,8 @@ export type SessionView = {
     completion_tokens: number;
     total_tokens: number;
     cost_usd_micros: number;
+    /** Calls with unknown cost. Older cores omit it. */
+    unpriced_calls?: number;
   };
   elapsed_ms: number | null;
   /** Safe shell commands run without asking. Older cores omit it. */
@@ -438,7 +440,7 @@ export type AgentEvent =
   | { type: "QuestionRequired"; data: { question_id: string; prompt: string; choices: string[] } }
   | { type: "SystemMessage"; data: string }
   | { type: "Error"; data: string }
-  | { type: "Usage"; data: { prompt_tokens: number; completion_tokens: number; total_tokens: number; cost_usd: number; cache_read_tokens?: number; cache_write_tokens?: number; provider?: string; model?: string; reported?: boolean } }
+  | { type: "Usage"; data: { prompt_tokens: number; completion_tokens: number; total_tokens: number; cost_usd: number; priced?: boolean; cache_read_tokens?: number; cache_write_tokens?: number; provider?: string; model?: string; reported?: boolean } }
   | { type: "Finished" }
   | { type: "ToolProgress"; data: { name: string; output: string; progress_percent: number | null } }
   | { type: "SessionInfo"; data: { workspace: string; model: string; provider: string; tool_count: number; messages_count: number } }

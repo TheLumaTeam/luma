@@ -23,6 +23,7 @@ type Props = {
     completion_tokens: number;
     total_tokens: number;
     cost_usd_micros: number;
+    unpriced_calls?: number;
   };
   lastPromptTokens: number | null;
   draftTokensEstimate: number;

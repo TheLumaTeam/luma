@@ -74,7 +74,10 @@ pub enum AgentEvent {
         prompt_tokens: u64,
         completion_tokens: u64,
         total_tokens: u64,
+        /// Zero when `priced` is false, which means the cost is unknown.
         cost_usd: f64,
+        #[serde(default)]
+        priced: bool,
         #[serde(default)]
         cache_read_tokens: u64,
         #[serde(default)]

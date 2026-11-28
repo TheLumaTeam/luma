@@ -39,19 +39,6 @@ const MAX_JUDGED_COMMAND: usize = 4_000;
 /// Maximum number of react iterations for one user request.
 const MAX_STEPS: usize = 12;
 
-// ============================================================================
-// Pricing
-// ============================================================================
-
-/// Cost per 1M tokens in USD.
-const INPUT_COST_PER_MILLION: f64 = 3.0;
-const OUTPUT_COST_PER_MILLION: f64 = 15.0;
-
-fn calculate_cost(prompt_tokens: u64, completion_tokens: u64) -> f64 {
-    (prompt_tokens as f64 / 1_000_000.0) * INPUT_COST_PER_MILLION
-        + (completion_tokens as f64 / 1_000_000.0) * OUTPUT_COST_PER_MILLION
-}
-
 pub(crate) fn usage_event(call: CallUsage) -> AgentEvent {
     let reported = call.usage.is_some();
     let usage = call.usage.unwrap_or_default();
@@ -59,7 +46,8 @@ pub(crate) fn usage_event(call: CallUsage) -> AgentEvent {
         prompt_tokens: usage.prompt_tokens,
         completion_tokens: usage.completion_tokens,
         total_tokens: usage.total_tokens,
-        cost_usd: calculate_cost(usage.prompt_tokens, usage.completion_tokens),
+        cost_usd: call.cost_usd.unwrap_or(0.0),
+        priced: call.cost_usd.is_some(),
         cache_read_tokens: usage.cache_read_tokens,
         cache_write_tokens: usage.cache_write_tokens,
         provider: call.provider,

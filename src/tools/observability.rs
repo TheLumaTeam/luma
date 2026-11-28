@@ -50,6 +50,7 @@ struct Counters {
     completion_tokens: u64,
     total_tokens: u64,
     cost_usd: f64,
+    unpriced_calls: u64,
     tools_started: u64,
     tools_finished: u64,
     tool_duration_ms: u128,
@@ -78,7 +79,12 @@ impl Counters {
                 self.prompt_tokens += data["prompt_tokens"].as_u64().unwrap_or(0);
                 self.completion_tokens += data["completion_tokens"].as_u64().unwrap_or(0);
                 self.total_tokens += data["total_tokens"].as_u64().unwrap_or(0);
-                self.cost_usd += data["cost_usd"].as_f64().unwrap_or(0.0);
+                // Events written before prices existed used a guessed rate.
+                if data["priced"].as_bool().unwrap_or(false) {
+                    self.cost_usd += data["cost_usd"].as_f64().unwrap_or(0.0);
+                } else {
+                    self.unpriced_calls += 1;
+                }
             }
             "ToolStarted" => self.tools_started += 1,
             "ToolFinished" => {
@@ -98,6 +104,7 @@ impl Counters {
             "completion_tokens": self.completion_tokens,
             "total_tokens": self.total_tokens,
             "cost_usd": self.cost_usd,
+            "unpriced_calls": self.unpriced_calls,
             "tools_started": self.tools_started,
             "tools_finished": self.tools_finished,
             "tool_duration_ms": self.tool_duration_ms,
@@ -116,7 +123,7 @@ impl Tool for ExecutionMetrics {
     }
 
     fn model_guide(&self) -> &str {
-        "Use to inspect historical execution cost, token consumption, tool reliability/latency, and task outcomes. cost_usd is an estimate using Luma's default token rates, not authoritative provider billing; local and custom OpenAI-compatible endpoints may use different pricing. Metrics reflect persisted events (up to the latest 1000 per agent) and task records; they do not include in-memory activity that has not been persisted yet."
+        "Use to inspect historical execution cost, token consumption, tool reliability/latency, and task outcomes. cost_usd is an estimate from the prices the user set in config.toml, not authoritative provider billing; calls to models without a price add nothing and are counted in unpriced_calls. Metrics reflect persisted events (up to the latest 1000 per agent) and task records; they do not include in-memory activity that has not been persisted yet."
     }
 
     fn execute(&self, input: &str) -> Result<String> {
@@ -391,7 +398,7 @@ mod tests {
             &agent.id,
             &task.id,
             json!({
-                "type":"Usage", "data":{"prompt_tokens":100,"completion_tokens":40,"total_tokens":140,"cost_usd":0.0125}
+                "type":"Usage", "data":{"prompt_tokens":100,"completion_tokens":40,"total_tokens":140,"cost_usd":0.0125,"priced":true}
             }),
         );
         append_agent_event(

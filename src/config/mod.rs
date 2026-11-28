@@ -15,6 +15,10 @@ pub struct Config {
     /// require entering the same API key again.
     #[serde(default)]
     pub provider_api_keys: HashMap<String, String>,
+
+    /// What each model costs. Models without an entry have unknown cost.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pricing: Vec<crate::pricing::ModelPrice>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

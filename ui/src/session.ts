@@ -341,7 +341,11 @@ export function useSession(initialSetup = false) {
           const usage = event.data.event.data;
           setState((current) => ({
             ...current,
-            lastPromptTokens: usage.prompt_tokens,
+            // A call without usage says nothing about the context size.
+            lastPromptTokens:
+              usage.reported === false
+                ? current.lastPromptTokens
+                : usage.prompt_tokens,
             usage: {
               prompt_tokens: current.usage.prompt_tokens + usage.prompt_tokens,
               completion_tokens:
@@ -350,6 +354,9 @@ export function useSession(initialSetup = false) {
               cost_usd_micros:
                 current.usage.cost_usd_micros +
                 Math.round(usage.cost_usd * 1_000_000),
+              unpriced_calls:
+                (current.usage.unpriced_calls ?? 0) +
+                (usage.priced ? 0 : 1),
             },
           }));
         }
