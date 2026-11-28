@@ -58,10 +58,28 @@ describe("changeNotShown", () => {
   test("reads the truncation note of the latest preview for that file", () => {
     expect(changeNotShown(edit, [preview("-a\n+b\n")])).toBe(false);
     expect(changeNotShown(edit, [preview("-a\n+b\n"), preview("-a\n… diff truncated\n")])).toBe(true);
-    expect(changeNotShown(edit, [preview("-a\n+b\n"), preview("… x\n", "other.rs")])).toBe(false);
+    // The latest preview is for another file, so this request's own is missing.
+    expect(changeNotShown(edit, [preview("-a\n+b\n"), preview("-c\n", "other.rs")])).toBe(true);
   });
   test("an edit with no preview on screen is not shown at all", () => {
     expect(changeNotShown(edit, [])).toBe(true);
+  });
+  const after = (role: Message["role"], content: string): Message => ({ id: content, role, content, timestamp: 0 });
+  test("an older preview of the same file does not stand in for this request's", () => {
+    const old = preview("-a\n+b\n");
+    for (const ended of [
+      after("tool", "patch_file: patch_file → src/runtime.rs"),
+      after("user", "try again"),
+      after("assistant", "Here is another go."),
+      after("system", "Skipped patch_file."),
+    ])
+      expect([ended.content, changeNotShown(edit, [old, ended])]).toEqual([ended.content, true]);
+  });
+  test("notes added while the request waits do not hide its preview", () => {
+    expect(changeNotShown(edit, [preview("-a\n+b\n"), after("system", "Auto mode is on.")])).toBe(false);
+  });
+  test("an edit whose file cannot be read matches no preview", () => {
+    expect(changeNotShown({ name: "patch_file", input: "not json" }, [preview("-a\n+b\n")])).toBe(true);
   });
   test("other approvals have no diff to lose", () => {
     expect(changeNotShown(command, [])).toBe(false);

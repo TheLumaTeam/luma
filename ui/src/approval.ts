@@ -49,18 +49,32 @@ export function approvalChoices(
 }
 
 /**
+ * Whether this message means an earlier request is over, so a preview before it
+ * belongs to something else.
+ */
+const endsRequest = (message: Message) =>
+  message.role === "user" ||
+  message.role === "assistant" ||
+  message.role === "tool" ||
+  (message.role === "system" && message.content.startsWith("Skipped "));
+
+/**
  * Whether part of an edit is missing from the screen: its preview says it was
- * cut, or there is no preview at all.
+ * cut, or its own preview cannot be found. The core sends the preview just
+ * before it asks, so only the latest one since the last finished step counts.
  */
 export function changeNotShown({ name, input }: Confirmation, messages: Message[]): boolean {
   if (!isEdit(name)) return false;
   const path = editPath(input);
-  const preview = messages.findLast(
-    (message) =>
-      message.role === "preview" && (path === null || message.content.startsWith(`${path}\n`)),
-  );
-  if (!preview) return true;
-  return parseDiff(preview.content.slice(preview.content.indexOf("\n") + 1)).truncated;
+  if (path === null) return true;
+  for (let at = messages.length - 1; at >= 0; at--) {
+    const message = messages[at]!;
+    if (endsRequest(message)) break;
+    if (message.role !== "preview") continue;
+    if (!message.content.startsWith(`${path}\n`)) break;
+    return parseDiff(message.content.slice(path.length + 1)).truncated;
+  }
+  return true;
 }
 
 export function initialApprovalIndex(
