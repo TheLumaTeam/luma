@@ -1,6 +1,6 @@
 /** Reads the unified diffs the core and git send, and lays out their rows. */
 
-import { displayWidth, fit } from "./layout";
+import { fit, wrapText } from "./layout";
 
 export type DiffRow =
   | { kind: "add" | "del" | "ctx"; line: number | null; text: string }
@@ -71,27 +71,6 @@ export function parseDiff(diff: string): ParsedDiff {
     }
   }
   return { rows, added, removed, truncated };
-}
-
-const graphemes = new Intl.Segmenter();
-
-/** `text` cut into pieces no wider than `width`. */
-function wrapText(text: string, width: number): string[] {
-  const pieces: string[] = [];
-  let piece = "";
-  let used = 0;
-  for (const { segment } of graphemes.segment(text)) {
-    const size = displayWidth(segment);
-    if (used + size > width && piece) {
-      pieces.push(piece);
-      piece = "";
-      used = 0;
-    }
-    piece += segment;
-    used += size;
-  }
-  if (piece || pieces.length === 0) pieces.push(piece);
-  return pieces;
 }
 
 const SIGNS = { add: "+", del: "-", ctx: " " } as const;

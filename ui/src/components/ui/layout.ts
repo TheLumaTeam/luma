@@ -32,6 +32,35 @@ export function fit(text: string, width: number): string {
   return `${kept}…${" ".repeat(width - used - 1)}`;
 }
 
+/** One line of `text` cut into pieces no wider than `width`. */
+export function wrapText(text: string, width: number): string[] {
+  const pieces: string[] = [];
+  let piece = "";
+  let used = 0;
+  for (const { segment } of graphemes.segment(text)) {
+    const size = displayWidth(segment);
+    if (used + size > width && piece) {
+      pieces.push(piece);
+      piece = "";
+      used = 0;
+    }
+    piece += segment;
+    used += size;
+  }
+  if (piece || pieces.length === 0) pieces.push(piece);
+  return pieces;
+}
+
+/**
+ * Text the user must approve. Nothing is removed: a character that could move
+ * the cursor, hide text or reorder it is shown as a mark instead.
+ */
+export function revealText(text: string): string {
+  return text
+    .replace(/\t/g, "    ")
+    .replace(/[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u200B-\u200F\u2028-\u202E\u2060-\u2069\uFEFF]/g, "\uFFFD");
+}
+
 /**
  * Model output, tool errors and pasted text are untrusted terminal text. This
  * removes escape sequences and control bytes, keeping newlines and tabs.

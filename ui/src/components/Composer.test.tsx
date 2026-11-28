@@ -27,15 +27,12 @@ function Harness({ initial = "", ...props }: Partial<Props> & { initial?: string
       onChange={setValue}
       onSubmit={() => {}}
       onOpenModelPicker={() => {}}
-      autoMode={false}
       onAttach={() => {}}
       attachments={[]}
       attachmentMode={false}
       attachmentError=""
       onCancelAttachment={() => {}}
       onRemoveAttachment={() => {}}
-      confirmation={null}
-      onConfirm={() => {}}
       question={null}
       onAnswer={() => {}}
       onCancelQuestion={() => {}}
@@ -145,6 +142,23 @@ describe("Composer", () => {
     await view.send("/m");
     await view.clickOn("/mcp");
     expect(view.text()).toContain("/mcp █");
+  });
+
+  test("a question takes numbers, arrows or a typed answer, with a and d as text", async () => {
+    const answers: string[] = [];
+    const question = { question_id: "q", prompt: "Which branch?", choices: ["main", "feature"] };
+    const props = { question, onAnswer: (_: string, answer: string) => answers.push(answer) };
+    const byNumber = await mount(props);
+    await byNumber.send("2");
+    const byArrow = await mount(props);
+    await byArrow.send(KEY.down);
+    await byArrow.send(KEY.enter);
+    const typed = await mount(props);
+    for (const key of ["a", "d", "d", KEY.enter]) await typed.send(key);
+    expect(answers).toEqual(["feature", "feature", "add"]);
+    const clicked = await mount(props);
+    await clicked.clickOn("1. main");
+    expect(answers.at(-1)).toBe("main");
   });
 
   test("terminal reports are never typed", async () => {

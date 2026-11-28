@@ -8,6 +8,8 @@ import { LumaClient } from "./client";
 
 import { initialState, type UiState } from "./state";
 import { finishTool, snapshotUpdate, startedTool } from "./transcript";
+import { sendApproveAndAuto, sendDenyAndStop, stillPending } from "./approval";
+import type { Confirmation } from "./approval";
 
 import type { AgentEvent, ServerEvent } from "./protocol";
 import type { AppConfig, SupportedProvider } from "./protocol";
@@ -21,6 +23,8 @@ export function useSession(initialSetup = false) {
   const commandIdRef = useRef<string | null>(null);
   /** Background git checks, whose failures must not reach the transcript. */
   const gitPolls = useRef(new Set<string>());
+  /** A request answered before the core said it had heard. */
+  const answered = useRef<Confirmation | null>(null);
 
   function addMessage(
     role: "user" | "assistant" | "error" | "system",
@@ -209,7 +213,9 @@ export function useSession(initialSetup = false) {
         }
         break;
 
-      case "session":
+      case "session": {
+        const pending = stillPending(event.data.session.confirmation, answered.current);
+        answered.current = pending.answered;
         setState((current) => ({
           ...current,
           session: event.data.session.info,
@@ -234,11 +240,12 @@ export function useSession(initialSetup = false) {
           })(),
           usage: event.data.session.usage,
           ...snapshotUpdate(current, event.data.session),
-          confirmation: event.data.session.confirmation,
+          confirmation: pending.confirmation,
           question: event.data.session.question ?? null,
           autoMode: event.data.session.auto_mode === true,
         }));
         break;
+      }
 
       case "history_list":
         setState((current) => ({
@@ -350,6 +357,7 @@ export function useSession(initialSetup = false) {
             },
           }));
         }
+        if (event.data.event.type === "ConfirmationRequired") answered.current = null;
         handleAgentEvent(event.data.event);
         if (event.data.event.type === "Finished") {
           try {
@@ -782,6 +790,22 @@ export function useSession(initialSetup = false) {
         ...current,
         confirmation: null,
         status: "working",
+      }));
+    },
+    /** Switches auto mode on, then approves the pending command. */
+    approveAndAuto() {
+      answered.current = state.confirmation;
+      sendApproveAndAuto((message) => client.send(message));
+      setState((current) => ({ ...current, confirmation: null, status: "working" }));
+    },
+    /** Rejects, then ends the turn so the user can say what to do instead. */
+    denyAndStop() {
+      sendDenyAndStop((message) => client.send(message));
+      setState((current) => ({
+        ...current,
+        confirmation: null,
+        status: "cancelling",
+        cancelPending: true,
       }));
     },
     answerQuestion(questionId: string, answer: string) {

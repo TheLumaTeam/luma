@@ -24,15 +24,12 @@ type Props = {
   onChange: (value: string) => void;
   onSubmit: () => void;
   onOpenModelPicker: () => void;
-  autoMode: boolean;
   onAttach: () => void;
   attachments: ChatAttachment[];
   attachmentMode: boolean;
   attachmentError: string;
   onCancelAttachment: () => void;
   onRemoveAttachment: (index: number) => void;
-  confirmation: { name: string; input: string } | null;
-  onConfirm: (allowed: boolean) => void;
   question: { question_id: string; prompt: string; choices: string[] } | null;
   onAnswer: (questionId: string, answer: string) => void;
   onCancelQuestion: () => void;
@@ -48,15 +45,12 @@ export function Composer({
   onChange,
   onSubmit,
   onOpenModelPicker,
-  autoMode,
   onAttach,
   attachments,
   attachmentMode,
   attachmentError,
   onCancelAttachment,
   onRemoveAttachment,
-  confirmation,
-  onConfirm,
   question,
   onAnswer,
   onCancelQuestion,
@@ -68,11 +62,8 @@ export function Composer({
   const [selectedSuggestion, setSelectedSuggestion] = useState(0);
   const rootElement = useRef<DOMElement>(null);
   const inputElement = useRef<DOMElement>(null);
-  const approveElement = useRef<DOMElement>(null);
-  const rejectElement = useRef<DOMElement>(null);
   const stopElement = useRef<DOMElement>(null);
   const attachElement = useRef<DOMElement>(null);
-  const questionChoiceElements = useRef<Array<DOMElement | null>>([]);
   const attachmentElements = useRef<Array<DOMElement | null>>([]);
   const undoStack = useRef<string[]>([]);
   const redoStack = useRef<string[]>([]);
@@ -114,23 +105,6 @@ export function Composer({
 
   useTerminalMouse(rootElement, (event, contains) => {
     if (event.action !== "press" || event.button !== 0 || disabled) return;
-    if (confirmation && contains(approveElement.current)) {
-      onConfirm(true);
-      return;
-    }
-    if (confirmation && contains(rejectElement.current)) {
-      onConfirm(false);
-      return;
-    }
-    if (question) {
-      const choiceIndex = questionChoiceElements.current.findIndex((element) => contains(element));
-      if (choiceIndex >= 0 && question.choices[choiceIndex]) {
-        onAnswer(question.question_id, question.choices[choiceIndex]!);
-        return;
-      }
-      // The row after the choices means "I'll type it".
-      if (choiceIndex >= 0) return;
-    }
     const attachmentIndex = attachmentElements.current.findIndex((element) => contains(element));
     if (attachmentIndex >= 0) {
       onRemoveAttachment(attachmentIndex);
@@ -197,7 +171,6 @@ export function Composer({
         if (choice.handled) return;
       }
       if (
-        !confirmation &&
         !question &&
         (status === "thinking" ||
           status === "working" ||
@@ -214,13 +187,6 @@ export function Composer({
         attachments.length > 0
       ) {
         onRemoveAttachment(attachments.length - 1);
-        return;
-      }
-      if (confirmation) {
-        if (input.toLowerCase() === "y" || key.return) onConfirm(true);
-        else if (input.toLowerCase() === "n" || key.escape) onConfirm(false);
-        else if ((key.ctrl || key.meta) && input.toLowerCase() === "c")
-          onCancelRequest();
         return;
       }
       if ((key.ctrl || key.meta) && input.toLowerCase() === "z") {
@@ -355,7 +321,7 @@ export function Composer({
         : "Describe a task, or / for commands";
   const under = value.slice(cursor, cursor + 1);
   const block = <Text color={cursorColor}>█</Text>;
-  const canAttach = !busy && !question && !attachmentMode && !value && !confirmation;
+  const canAttach = !busy && !question && !attachmentMode && !value;
   const removeHint = attachments.length > 0 ? ["ctrl+x remove file"] : [];
 
   return (
@@ -378,34 +344,18 @@ export function Composer({
           />
         </Box>
       ) : null}
-      {confirmation ? (
-        <Box flexDirection="column" marginBottom={1}>
-          <Text color={theme.acc} bold>
-            Approval required: {confirmation.name}
-          </Text>
-          {confirmation.name !== "approve_plan" ? (
-            <Text>{safeText(confirmation.input)}</Text>
-          ) : null}
-          <Box flexDirection="row" gap={3}>
-            <Box ref={approveElement}><Text color={theme.acc}>approve y</Text></Box>
-            <Box ref={rejectElement}><Text color={theme.acc}>reject n</Text></Box>
-          </Box>
-        </Box>
-      ) : null}
       {question ? (
         <QuestionPrompt
-          title="Luma needs your input"
           prompt={question.prompt}
           choices={question.choices}
           active={questionChoices.active}
           typing={value.length > 0}
-          hint={
-            question.choices.length > 0
-              ? "↑↓ or a number to choose · Enter confirm · just type to answer your way"
-              : "Type your answer and press Enter"
-          }
-          choiceRef={(index, element) => {
-            questionChoiceElements.current[index] = element;
+          onHighlight={questionChoices.highlight}
+          onChoose={(index) => {
+            const choice = question.choices[index];
+            if (choice) onAnswer(question.question_id, choice);
+            // The row after the choices means "I'll type it".
+            else questionChoices.highlight(index);
           }}
         />
       ) : null}
@@ -474,7 +424,7 @@ export function Composer({
         </Box>
       ) : question ? (
         <Box marginTop={1}>
-          <KeyHints hints={["enter answer", "esc cancel"]} />
+          <KeyHints hints={["↑↓ move", "enter answer", "or type your own", "esc cancel"]} />
         </Box>
       ) : attachmentMode ? (
         <Box marginTop={1}>

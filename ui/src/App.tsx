@@ -10,6 +10,9 @@ import { sessionClient, useSession } from "./session";
 import { Message } from "./components/Message";
 import { Composer } from "./components/Composer";
 import { ToolRun } from "./components/ToolRun";
+import { ApprovalPrompt } from "./components/ApprovalPrompt";
+import { ExitPrompt } from "./components/ExitPrompt";
+import { changeNotShown } from "./approval";
 import { Opening } from "./components/Opening";
 import { lastChat, sessionUsageLines } from "./components/openingLines";
 import { Footer } from "./components/ui/Footer";
@@ -60,6 +63,8 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     commandAction,
     dismissRuntimeNotice,
     refreshSnapshot,
+    approveAndAuto,
+    denyAndStop,
   } = useSession(initialSetup);
 
   const [input, setInput] = useState("");
@@ -110,8 +115,6 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
   >(null);
   const [transcriptOffset, setTranscriptOffset] = useState(0);
   const rootElement = useRef<DOMElement>(null);
-  const exitConfirmAction = useRef<DOMElement>(null);
-  const exitCancelAction = useRef<DOMElement>(null);
   const { stdout } = useStdout();
   const recentMessages = state.messages;
   const availableCommands = [
@@ -151,6 +154,11 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     state.status === "streaming" ||
     state.status === "waiting" ||
     state.status === "cancelling";
+  /** Whether a list or panel has taken the input's place. */
+  const overlayOpen = Boolean(
+    state.modelPicker || commandPaletteOpen || conversationSearchOpen ||
+      switcherMode || commandPanel,
+  );
   /** Closes whatever list or panel is open, before opening another. */
   const closeLists = () => {
     closeModelPicker();
@@ -197,6 +205,11 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     if (!state.question) setInput("");
   }, [state.question]);
 
+  // What is being approved sits at the end of the transcript.
+  useEffect(() => {
+    if (state.confirmation) setTranscriptOffset(0);
+  }, [state.confirmation]);
+
   useEffect(() => {
     if (commandPanel === "status") refreshSnapshot();
   }, [commandPanel]);
@@ -214,25 +227,22 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
 
   useInput((input, key) => {
     if (isTerminalControlInput(input)) return;
-    if (exitConfirmation) {
-      if (input.toLowerCase() === "y" || key.return) exit();
-      else if (
-        input.toLowerCase() === "n" ||
-        key.escape ||
-        ((key.ctrl || key.meta) && input.toLowerCase() === "c")
-      ) setExitConfirmation(false);
-      return;
-    }
+    // The exit prompt reads its own keys.
+    if (exitConfirmation) return;
     if (
       !teammatesOpen &&
       (key.ctrl || key.meta) &&
       input.toLowerCase() === "c"
     ) {
+      // The approval prompt cancels the request itself, and the half-typed
+      // message hidden behind it is kept.
+      if (state.confirmation) {
+        if (overlayOpen) confirm(false);
+        return;
+      }
       if (inputValueRef.current.length > 0) setInput("");
       else if (state.question) {
-        if (state.modelPicker || commandPaletteOpen || conversationSearchOpen || switcherMode || commandPanel) cancel();
-      } else if (state.confirmation) {
-        if (state.modelPicker || commandPaletteOpen || conversationSearchOpen || switcherMode || commandPanel) confirm(false);
+        if (overlayOpen) cancel();
       }
       else if (
         state.status === "thinking" ||
@@ -241,7 +251,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
         state.status === "waiting" ||
         state.status === "cancelling"
       ) {
-        if (state.modelPicker || commandPaletteOpen || conversationSearchOpen || switcherMode || commandPanel) cancel();
+        if (overlayOpen) cancel();
       }
       else setExitConfirmation(true);
       return;
@@ -385,11 +395,6 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
   );
 
   useTerminalMouse(rootElement, (event, contains) => {
-    if (exitConfirmation && event.action === "press" && event.button === 0) {
-      if (contains(exitConfirmAction.current)) exit();
-      else if (contains(exitCancelAction.current)) setExitConfirmation(false);
-      return;
-    }
     if (
       state.modelPicker || commandPaletteOpen || conversationSearchOpen ||
       switcherMode || commandPanel || teammatesOpen || state.question ||
@@ -467,11 +472,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
           </Text>
         )}
         {exitConfirmation ? (
-          <Box marginTop={1} flexDirection="row" gap={2}>
-            <Text color={theme.warning}>Exit Luma?</Text>
-            <Box ref={exitConfirmAction}><Text color={theme.success}>[ Yes ]</Text></Box>
-            <Box ref={exitCancelAction}><Text color={theme.muted}>[ Cancel ]</Text></Box>
-          </Box>
+          <ExitPrompt title="Exit Luma?" onExit={exit} onStay={() => setExitConfirmation(false)} />
         ) : null}
       </Box>
     );
@@ -774,115 +775,133 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
             })}
           </Box>
 
-          <Box width="100%" marginTop={1}>
-            <Composer
-              disabled={
-                Boolean(state.modelPicker) ||
-                commandPaletteOpen ||
-                conversationSearchOpen ||
-                Boolean(commandPanel)
-              }
-              commands={availableCommands}
-              status={state.status}
-              cancelPending={state.cancelPending}
+          {exitConfirmation ? (
+            <ExitPrompt title="Exit Luma?" onExit={exit} onStay={() => setExitConfirmation(false)} />
+          ) : state.confirmation && !overlayOpen ? (
+            <ApprovalPrompt
+              key={`${state.confirmation.name}\u0000${state.confirmation.input}`}
               confirmation={state.confirmation}
-              onConfirm={(allowed) => confirm(allowed)}
-              question={state.question}
-              onAnswer={answerQuestion}
-              onCancelQuestion={cancel}
-              onCancelRequest={cancel}
-              value={input}
-              onChange={setInput}
-              onOpenModelPicker={openModelPicker}
+              truncated={changeNotShown(state.confirmation, state.messages)}
               autoMode={state.autoMode}
-              onAttach={() => {
-                setAttachmentMode(true);
-                setAttachmentError("");
-                setInput("");
-              }}
-              attachments={attachments}
-              attachmentMode={attachmentMode}
-              attachmentError={attachmentError}
-              onCancelAttachment={() => {
-                setAttachmentMode(false);
-                setInput("");
-              }}
-              onRemoveAttachment={(index) =>
-                setAttachments((items) =>
-                  items.filter((_, itemIndex) => itemIndex !== index),
-                )
-              }
-              onSubmit={() => {
-                if (attachmentMode) {
-                  void attachFile(input.trim());
-                  return;
-                }
-                if (input.trim().toLowerCase() === "/quit") {
-                  setExitConfirmation(true);
-                  setInput("");
-                  return;
-                }
-                if (input.trim().toLowerCase() === "/fullscreen") {
-                  setFullScreen((current) => !current);
-                  setInput("");
-                  return;
-                }
-                if (input.trim().toLowerCase() === "/commands") {
-                  setCommandPaletteOpen(true);
-                  setInput("");
-                  return;
-                }
-                if (input.trim().toLowerCase() === "/copy") {
-                  copyLatestResponse();
-                  setInput("");
-                  return;
-                }
-                if (input.trim().toLowerCase() === "/copy-code") {
-                  copyLatestCodeBlock();
-                  setInput("");
-                  return;
-                }
-                if (input.trim().toLowerCase() === "/sessions") {
-                  refreshSessions();
-                  setSwitcherMode("sessions");
-                  setInput("");
-                  return;
-                }
-                if (input.trim().toLowerCase() === "/workspaces") {
-                  refreshSessions();
-                  runCommand("workspace_dashboard");
-                  setSwitcherMode("workspaces");
-                  setInput("");
-                  return;
-                }
-                if (input.trim().toLowerCase() === "/workspace-dashboard") {
-                  refreshSessions();
-                  runCommand("workspace_dashboard");
-                  setSwitcherMode("workspaces");
-                  setInput("");
-                  return;
-                }
-                if (
-                  input.trim().toLowerCase() === "/teammates" ||
-                  input.trim().toLowerCase() === "/agents"
-                ) {
-                  setTeammatesOpen(true);
-                  setInput("");
-                  return;
-                }
-                if (!input.trim() && attachments.length === 0) return;
-                setTranscriptOffset(0);
-                send(
-                  formatChatPrompt(
-                    input.trim() || "Please inspect the attached files.",
-                    attachments,
-                  ),
-                );
-                setInput("");
-                setAttachments([]);
-              }}
+              active
+              onApprove={() => confirm(true)}
+              onApproveAndAuto={approveAndAuto}
+              onDeny={denyAndStop}
+              onCancel={cancel}
             />
-          </Box>
+          ) : (
+            <Box width="100%" flexDirection="column" marginTop={1}>
+              {state.confirmation ? (
+                <Text color={theme.acc}>
+                  Luma is waiting for your approval. Close this to answer.
+                </Text>
+              ) : null}
+              <Composer
+                disabled={
+                  Boolean(state.modelPicker) ||
+                  commandPaletteOpen ||
+                  conversationSearchOpen ||
+                  Boolean(commandPanel)
+                }
+                commands={availableCommands}
+                status={state.status}
+                cancelPending={state.cancelPending}
+                question={state.question}
+                onAnswer={answerQuestion}
+                onCancelQuestion={cancel}
+                onCancelRequest={cancel}
+                value={input}
+                onChange={setInput}
+                onOpenModelPicker={openModelPicker}
+                onAttach={() => {
+                  setAttachmentMode(true);
+                  setAttachmentError("");
+                  setInput("");
+                }}
+                attachments={attachments}
+                attachmentMode={attachmentMode}
+                attachmentError={attachmentError}
+                onCancelAttachment={() => {
+                  setAttachmentMode(false);
+                  setInput("");
+                }}
+                onRemoveAttachment={(index) =>
+                  setAttachments((items) =>
+                    items.filter((_, itemIndex) => itemIndex !== index),
+                  )
+                }
+                onSubmit={() => {
+                  if (attachmentMode) {
+                    void attachFile(input.trim());
+                    return;
+                  }
+                  if (input.trim().toLowerCase() === "/quit") {
+                    setExitConfirmation(true);
+                    setInput("");
+                    return;
+                  }
+                  if (input.trim().toLowerCase() === "/fullscreen") {
+                    setFullScreen((current) => !current);
+                    setInput("");
+                    return;
+                  }
+                  if (input.trim().toLowerCase() === "/commands") {
+                    setCommandPaletteOpen(true);
+                    setInput("");
+                    return;
+                  }
+                  if (input.trim().toLowerCase() === "/copy") {
+                    copyLatestResponse();
+                    setInput("");
+                    return;
+                  }
+                  if (input.trim().toLowerCase() === "/copy-code") {
+                    copyLatestCodeBlock();
+                    setInput("");
+                    return;
+                  }
+                  if (input.trim().toLowerCase() === "/sessions") {
+                    refreshSessions();
+                    setSwitcherMode("sessions");
+                    setInput("");
+                    return;
+                  }
+                  if (input.trim().toLowerCase() === "/workspaces") {
+                    refreshSessions();
+                    runCommand("workspace_dashboard");
+                    setSwitcherMode("workspaces");
+                    setInput("");
+                    return;
+                  }
+                  if (input.trim().toLowerCase() === "/workspace-dashboard") {
+                    refreshSessions();
+                    runCommand("workspace_dashboard");
+                    setSwitcherMode("workspaces");
+                    setInput("");
+                    return;
+                  }
+                  if (
+                    input.trim().toLowerCase() === "/teammates" ||
+                    input.trim().toLowerCase() === "/agents"
+                  ) {
+                    setTeammatesOpen(true);
+                    setInput("");
+                    return;
+                  }
+                  if (!input.trim() && attachments.length === 0) return;
+                  setTranscriptOffset(0);
+                  send(
+                    formatChatPrompt(
+                      input.trim() || "Please inspect the attached files.",
+                      attachments,
+                    ),
+                  );
+                  setInput("");
+                  setAttachments([]);
+                }}
+              />
+            </Box>
+          )}
           <Box marginTop={1}>
             <Footer
               branch={state.gitStatus?.branch}
@@ -903,13 +922,8 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
           </Box>
         </>
       )}
-      {exitConfirmation ? (
-        <Box marginTop={1} borderStyle="round" borderColor={theme.warning} paddingX={1} flexDirection="row" flexWrap="wrap" gap={2}>
-          <Text color={theme.warning}>Exit Luma?</Text>
-          <Box ref={exitConfirmAction}><Text color={theme.success}>[ Yes, exit ]</Text></Box>
-          <Box ref={exitCancelAction}><Text color={theme.muted}>[ Keep working ]</Text></Box>
-          <Text color={theme.chrome}>Y/Enter confirm · Esc/N cancel</Text>
-        </Box>
+      {exitConfirmation && teammatesOpen ? (
+        <ExitPrompt title="Exit Luma?" onExit={exit} onStay={() => setExitConfirmation(false)} />
       ) : null}
     </Box>
   );

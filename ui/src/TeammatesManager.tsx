@@ -135,7 +135,6 @@ export function TeammatesManager({
     pendingQuestion?.choices ?? [],
     chatInput,
   );
-  const questionChoiceElements = useRef<Array<DOMElement | null>>([]);
   const sequence = useRef(0);
   const polling = useRef(false);
   const rootElement = useRef<DOMElement>(null);
@@ -253,11 +252,7 @@ export function TeammatesManager({
       } else if (contains(globalContextAction.current)) void toggleGlobalContext();
       else if (contains(networkAction.current)) void toggleNetworkAccess();
     } else if (view === "chat") {
-      const answer = pendingQuestion?.choices[
-        questionChoiceElements.current.findIndex((element) => contains(element))
-      ];
-      if (answer) void sendChat(answer);
-      else if (contains(chatInputAction.current)) setChatCursor(chatInput.length);
+      if (contains(chatInputAction.current)) setChatCursor(chatInput.length);
       else if (contains(chatSendAction.current)) void sendChat();
     }
     if (contains(backAction.current)) {
@@ -1653,19 +1648,15 @@ export function TeammatesManager({
           {pendingQuestion ? (
             <Box marginTop={1} flexDirection="column">
               <QuestionPrompt
-                title={`${selectedAgent.name} needs your input`}
                 prompt={pendingQuestion.prompt}
                 choices={pendingQuestion.choices}
                 active={questionChoices.active}
                 typing={chatInput.length > 0}
-                accent={theme.warning}
-                hint={
-                  pendingQuestion.choices.length > 0
-                    ? "↑↓ or a number to choose · Enter confirm · just type to answer your way"
-                    : "Type your answer below and press Enter"
-                }
-                choiceRef={(index, element) => {
-                  questionChoiceElements.current[index] = element;
+                onHighlight={questionChoices.highlight}
+                onChoose={(index) => {
+                  const choice = pendingQuestion.choices[index];
+                  if (choice) void sendChat(choice);
+                  else questionChoices.highlight(index);
                 }}
               />
             </Box>
