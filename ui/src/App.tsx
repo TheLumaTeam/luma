@@ -10,6 +10,10 @@ import { sessionClient, useSession } from "./session";
 import { Message } from "./components/Message";
 import { Composer } from "./components/Composer";
 import { ToolRun } from "./components/ToolRun";
+import { Opening } from "./components/Opening";
+import { lastChat, sessionUsageLines } from "./components/openingLines";
+import { Footer } from "./components/ui/Footer";
+import { homedir } from "node:os";
 import { KeyHints } from "./components/ui/KeyHints";
 import { PAD, safeText } from "./components/ui/layout";
 import { ModelPicker } from "./components/ModelPicker";
@@ -27,6 +31,13 @@ import {
   formatChatPrompt,
   type ChatAttachment,
 } from "../../shared/attachments";
+
+const shortPath = (path: string) => {
+  const home = homedir();
+  return path === home || path.startsWith(`${home}${sep}`)
+    ? `~${path.slice(home.length)}`
+    : path;
+};
 
 export function App({ initialSetup = false }: { initialSetup?: boolean }) {
   const { exit } = useApp();
@@ -48,6 +59,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     switchWorkspace,
     commandAction,
     dismissRuntimeNotice,
+    refreshSnapshot,
   } = useSession(initialSetup);
 
   const [input, setInput] = useState("");
@@ -98,7 +110,6 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
   >(null);
   const [transcriptOffset, setTranscriptOffset] = useState(0);
   const rootElement = useRef<DOMElement>(null);
-  const attachmentTrigger = useRef<DOMElement>(null);
   const exitConfirmAction = useRef<DOMElement>(null);
   const exitCancelAction = useRef<DOMElement>(null);
   const { stdout } = useStdout();
@@ -140,6 +151,17 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     state.status === "streaming" ||
     state.status === "waiting" ||
     state.status === "cancelling";
+  /** Closes whatever list or panel is open, before opening another. */
+  const closeLists = () => {
+    closeModelPicker();
+    setCommandPaletteOpen(false);
+    setConversationSearchOpen(false);
+    setSwitcherMode(null);
+    setCommandPanel(null);
+  };
+  const hasConversation = state.messages.some(
+    (message) => message.role !== "system",
+  );
   const copyLatestResponse = () => {
     const latest = [...state.messages]
       .reverse()
@@ -174,6 +196,10 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
   useEffect(() => {
     if (!state.question) setInput("");
   }, [state.question]);
+
+  useEffect(() => {
+    if (commandPanel === "status") refreshSnapshot();
+  }, [commandPanel]);
 
   useEffect(() => {
     if (recentMessages.length === 0) setTranscriptOffset(0);
@@ -383,11 +409,6 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
       return;
     }
     if (event.action !== "press" || event.button !== 0) return;
-    if (contains(attachmentTrigger.current)) {
-      setAttachmentMode(true);
-      setAttachmentError("");
-      setInput("");
-    }
   });
 
   useTerminalFullscreen(fullScreen);
@@ -652,7 +673,9 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                   ((commandPanel === "files" ||
                     commandPanel === "find_files") &&
                     state.commandOutput.id === "read_file"))
-                  ? state.commandOutput.content
+                  ? commandPanel === "status"
+                    ? [state.commandOutput.content, ...sessionUsageLines(state.usage)].join("\n")
+                    : state.commandOutput.content
                   : null
               }
               loading={state.commandLoading}
@@ -684,6 +707,20 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
             minHeight={0}
             overflow={fullScreen ? "hidden" : "visible"}
           >
+            {!hasConversation ? (
+              <Opening
+                path={shortPath(state.session.workspace)}
+                branch={state.gitStatus?.branch}
+                changedCount={state.gitStatus?.files.length}
+                last={lastChat(
+                  state.archivedChats,
+                  state.session.workspace,
+                  state.activeChatId,
+                )}
+                active={clicksReachTranscript}
+                onReopen={restoreChat}
+              />
+            ) : null}
             {transcriptOffset > 0 ? (
               <Text color={theme.faint}>
                 Older messages. Press End for latest.
@@ -747,17 +784,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
               }
               commands={availableCommands}
               status={state.status}
-              activeTool={state.activeTool}
-              usage={state.usage}
-              lastPromptTokens={state.lastPromptTokens}
-              draftTokensEstimate={Math.ceil(
-                (input.length +
-                  attachments.reduce(
-                    (total, attachment) => total + attachment.content.length,
-                    0,
-                  )) /
-                  4,
-              )}
+              cancelPending={state.cancelPending}
               confirmation={state.confirmation}
               onConfirm={(allowed) => confirm(allowed)}
               question={state.question}
@@ -768,8 +795,11 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
               onChange={setInput}
               onOpenModelPicker={openModelPicker}
               autoMode={state.autoMode}
-              onToggleAutoMode={toggleAutoMode}
-              attachmentTriggerRef={attachmentTrigger}
+              onAttach={() => {
+                setAttachmentMode(true);
+                setAttachmentError("");
+                setInput("");
+              }}
               attachments={attachments}
               attachmentMode={attachmentMode}
               attachmentError={attachmentError}
@@ -850,6 +880,24 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                 );
                 setInput("");
                 setAttachments([]);
+              }}
+            />
+          </Box>
+          <Box marginTop={1}>
+            <Footer
+              branch={state.gitStatus?.branch}
+              model={state.session.model}
+              autoMode={state.autoMode}
+              contextTokens={state.lastPromptTokens}
+              onModel={() => {
+                closeLists();
+                openModelPicker();
+              }}
+              onToggleAuto={toggleAutoMode}
+              onContext={() => {
+                closeLists();
+                setCommandPanel("context");
+                runCommand("context");
               }}
             />
           </Box>

@@ -15,8 +15,11 @@ const SEPARATOR = "   ";
 export function KeyHints({
   hints,
   close,
+  used = 0,
 }: {
   hints: string[];
+  /** Columns taken by whatever shares the line. */
+  used?: number;
   close?: { label: "esc close" | "esc back"; onClose: () => void };
 }) {
   const { stdout } = useStdout();
@@ -29,7 +32,7 @@ export function KeyHints({
   });
 
   const room =
-    (stdout.columns || 80) - PAD * 2 - (close ? displayWidth(close.label) : 0);
+    (stdout.columns || 80) - PAD * 2 - used - (close ? displayWidth(close.label) : 0);
   let shown = "";
   for (const hint of hints) {
     const next = shown ? shown + SEPARATOR + hint : hint;

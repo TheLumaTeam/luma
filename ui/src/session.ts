@@ -19,6 +19,8 @@ export function useSession(initialSetup = false) {
   const [state, setState] = useState<UiState>(initialState);
   const pendingModel = useRef<{ provider: string; model: string } | null>(null);
   const commandIdRef = useRef<string | null>(null);
+  /** Background git checks, whose failures must not reach the transcript. */
+  const gitPolls = useRef(new Set<string>());
 
   function addMessage(
     role: "user" | "assistant" | "error" | "system",
@@ -259,6 +261,7 @@ export function useSession(initialSetup = false) {
         break;
 
       case "command_output":
+        gitPolls.current.delete(event.data.request_id);
         setState((current) => {
           if (event.data.id === "git_status") {
             try {
@@ -432,6 +435,11 @@ export function useSession(initialSetup = false) {
         break;
 
       case "error":
+        if (event.data.request_id && gitPolls.current.delete(event.data.request_id)) {
+          // Usually just not a repository: the branch is left out.
+          setState((current) => ({ ...current, gitStatus: null }));
+          break;
+        }
         addMessage("error", event.data.message);
         setState((current) => ({
           ...current,
@@ -606,6 +614,14 @@ export function useSession(initialSetup = false) {
       }
     },
     openModelPicker,
+    /** Session totals reach the client only in snapshots, so ask for one. */
+    refreshSnapshot() {
+      try {
+        client.send({ type: "get_session" });
+      } catch {
+        /* The totals shown are then those of the last snapshot. */
+      }
+    },
     toggleAutoMode() {
       try {
         client.send({
@@ -699,10 +715,12 @@ export function useSession(initialSetup = false) {
           type: "history_list",
           data: { request_id: crypto.randomUUID() },
         });
+        const gitRequest = crypto.randomUUID();
+        gitPolls.current.add(gitRequest);
         client.send({
           type: "run_command",
           data: {
-            request_id: crypto.randomUUID(),
+            request_id: gitRequest,
             id: "git_status",
             query: null,
           },
@@ -720,10 +738,12 @@ export function useSession(initialSetup = false) {
     },
     refreshGitStatus() {
       try {
+        const request_id = crypto.randomUUID();
+        gitPolls.current.add(request_id);
         client.send({
           type: "run_command",
           data: {
-            request_id: crypto.randomUUID(),
+            request_id,
             id: "git_status",
             query: null,
           },

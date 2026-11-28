@@ -20,6 +20,7 @@ export function ChoiceList({
   onActivate,
   active,
   maxRows = 10,
+  keys = true,
 }: {
   items: Choice[];
   index: number;
@@ -27,6 +28,8 @@ export function ChoiceList({
   onActivate: (id: string) => void;
   active: boolean;
   maxRows?: number;
+  /** False when the screen around the list reads the keys itself. */
+  keys?: boolean;
 }) {
   const { stdout } = useStdout();
   const root = useRef<DOMElement>(null);
@@ -68,7 +71,7 @@ export function ChoiceList({
       else if (key.downArrow) move(moveIndex(current.current, 1, items.length));
       else if (key.return) activate(clampIndex(current.current, items.length));
     },
-    { isActive: active },
+    { isActive: active && keys },
   );
 
   useTerminalMouse(root, (event, contains) => {
