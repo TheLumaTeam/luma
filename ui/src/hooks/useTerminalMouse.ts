@@ -54,26 +54,8 @@ export function useTerminalMouse(
   const handler = useRef(onMouse);
   handler.current = onMouse;
 
-  useEffect(() => {
-    if (!isRawModeSupported || !stdout.isTTY) return;
-    if (mouseModeUsers++ === 0) enableMouse(stdout);
-    return () => {
-      mouseModeUsers = Math.max(0, mouseModeUsers - 1);
-      if (mouseModeUsers === 0) disableMouse(stdout);
-    };
-  }, [isRawModeSupported, stdout]);
-
-  useEffect(() => {
-    // Re-query after mount, resize, or entering the alternate screen buffer.
-    if (root.current && stdout.isTTY) {
-      const { width, height } = measureElement(outputOf(root.current));
-      const layout = `${width}:${height}:${stdout.columns}:${stdout.rows}`;
-      if (requestedLayout.current === layout) return;
-      requestedLayout.current = layout;
-      stdout.write("\u001B[6n");
-    }
-  });
-
+  // Declared before the effects below: reading input puts the terminal in raw
+  // mode, and a reply to the cursor query sent before then would be echoed.
   useInput((input) => {
     const cursor = /^\u001B?\[(\d+);(\d+)R$/.exec(input);
     if (cursor) {
@@ -116,5 +98,25 @@ export function useTerminalMouse(
     };
 
     handler.current(event, contains);
+  });
+
+  useEffect(() => {
+    if (!isRawModeSupported || !stdout.isTTY) return;
+    if (mouseModeUsers++ === 0) enableMouse(stdout);
+    return () => {
+      mouseModeUsers = Math.max(0, mouseModeUsers - 1);
+      if (mouseModeUsers === 0) disableMouse(stdout);
+    };
+  }, [isRawModeSupported, stdout]);
+
+  useEffect(() => {
+    // Re-query after mount, resize, or entering the alternate screen buffer.
+    if (root.current && stdout.isTTY) {
+      const { width, height } = measureElement(outputOf(root.current));
+      const layout = `${width}:${height}:${stdout.columns}:${stdout.rows}`;
+      if (requestedLayout.current === layout) return;
+      requestedLayout.current = layout;
+      stdout.write("\u001B[6n");
+    }
   });
 }
