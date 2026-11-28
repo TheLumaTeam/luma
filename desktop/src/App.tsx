@@ -54,6 +54,7 @@ import { relativeTime } from "./utils/relativeTime";
 import { describeError } from "./utils/describeError";
 import { summarizeActivity } from "./utils/summarizeActivity";
 import { describeSchedule } from "./utils/describeSchedule";
+import BudgetSettings from "./components/BudgetSettings";
 import type { AgentConfiguration, AgentRecord, ApprovalRecord, CommandDescriptor, MemoryEntry, MemoryScope, ScheduleRecord, EventTriggerRecord, TaskRecord, TaskActionRecord, RuntimeEvent, UsageSummary } from "../../shared/protocol";
 import { formatChatPrompt, type ChatAttachment } from "../../shared/attachments";
 import { MascotCustomizer } from "./components/MascotCustomizer";
@@ -4377,6 +4378,19 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
     else void inspectTaskRecovery(taskId, origin);
   }
 
+  // Resume fails with a reason while a limit still applies. Review is only
+  // needed when a tool action's outcome is unknown.
+  function renderPausedActions(task: TaskRecord, origin: "inbox" | "chat") {
+    return <>
+      <div className="text-[12px] text-[var(--luma-text-muted)]">{task.error ?? "Paused."}</div>
+      <div className="luma-inbox-actions">
+        <button type="button" className="luma-inspector-action is-primary" disabled={busy} onClick={() => void perform(() => window.luma.retryTask(task.id))}>Resume</button>
+        <button type="button" className="luma-inspector-action" disabled={recoveryLoading} onClick={() => toggleTaskRecovery(task.id, origin)}>{recoveryTaskId === task.id && recoveryOrigin === origin ? "Hide recovery" : "Review recovery"}</button>
+        <button type="button" className="luma-inspector-action is-ghost" disabled={busy} onClick={() => void perform(() => window.luma.cancelTask(task.id))}>Cancel task</button>
+      </div>
+    </>;
+  }
+
   function renderRecoveryPanel(taskId: string) {
     return <TaskRecoveryPanel
       actions={recoveryActions}
@@ -4437,7 +4451,8 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
   const allFailures = tasks.filter((task) => (task.status === "failed" || task.status === "interrupted") && inScope(task)).sort(newestFirst);
   const inboxFailures = allFailures.filter((task) => !dismissed.has(task.id));
   const dismissedFailures = allFailures.filter((task) => dismissed.has(task.id));
-  const inboxCount = approvals.length + inboxQuestions.length + inboxFailures.length;
+  const inboxPaused = tasks.filter((task) => task.status === "paused" && inScope(task)).sort(newestFirst);
+  const inboxCount = approvals.length + inboxQuestions.length + inboxPaused.length + inboxFailures.length;
   const showEachFailure = inboxFailures.length === 1 || failuresOpen || (recoveryOrigin === "inbox" && inboxFailures.some((task) => task.id === recoveryTaskId));
   const agentSchedules = schedules.filter((schedule) => schedule.agent_id === selectedAgentId);
   const inboxTask = (task: TaskRecord) => {
@@ -4453,6 +4468,7 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
         {/* An interrupted run may have actions to reconcile, so it can't be cleared away. */}
         {task.status === "failed" && <button type="button" className="luma-inspector-action is-ghost" onClick={() => dismiss([task.id])}>Dismiss</button>}
       </div>}
+      {task.status === "paused" && renderPausedActions(task, "inbox")}
       {recoveryTaskId === task.id && recoveryOrigin === "inbox" && renderRecoveryPanel(task.id)}
     </div>;
   };
@@ -4513,8 +4529,9 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
                         <TaskQuestionCard task={task} name={selectedAgent.name} busy={busy} onAnswer={answerTaskQuestion} />
                         {approvals.filter((approval) => approval.task_id === task.id || tasks.some((child) => child.id === approval.task_id && child.parent_task_id === task.id)).map((approval) => <ApprovalCard key={approval.id} approval={approval} teammate={agents.find((agent) => agent.id === approval.agent_id)?.name ?? "A teammate"} busy={busy} onResolve={(allowed) => void perform(() => window.luma.resolveApproval(approval.id, allowed))} />)}
                         {!hasAnswer && timeline.length === 0 && task.status === "failed" && <TeammateFailure error={task.error} onChangeModel={() => setModelPickerOpen(true)} />}
-                        {!hasAnswer && timeline.length === 0 && task.status !== "waiting_for_input" && task.status !== "failed" && <div className="text-[12px] text-[var(--luma-text-muted)]">{task.status === "completed" ? "No text response was recorded for this task." : task.error ?? (task.status === "cancelled" ? "Cancelled." : "Thinking…")}</div>}
+                        {!hasAnswer && timeline.length === 0 && task.status !== "waiting_for_input" && task.status !== "failed" && task.status !== "paused" && <div className="text-[12px] text-[var(--luma-text-muted)]">{task.status === "completed" ? "No text response was recorded for this task." : task.error ?? (task.status === "cancelled" ? "Cancelled." : "Thinking…")}</div>}
                         {task.status === "failed" || task.status === "interrupted" ? <button type="button" disabled={recoveryLoading} onClick={() => toggleTaskRecovery(task.id, "chat")} className="luma-btn-ghost mt-2">{recoveryTaskId === task.id && recoveryOrigin === "chat" ? "Hide recovery" : "Review recovery"}</button> : null}
+                        {task.status === "paused" && renderPausedActions(task, "chat")}
                         {recoveryTaskId === task.id && recoveryOrigin === "chat" && renderRecoveryPanel(task.id)}
                       </div></div></div>}
                       {tasks.filter((child) => child.parent_task_id === task.id).length > 0 && <div className="ml-12 space-y-1.5 border-l border-[var(--luma-border)] pl-3">
@@ -4683,6 +4700,7 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
                         <label className="luma-settings-full-field">API endpoint<input value={modelEndpointDraft} onChange={(event) => setModelEndpointDraft(event.target.value)} className="luma-input" placeholder="Inherit global endpoint" /></label>
                       </div>
                       <div className="luma-settings-save-row"><span>Provider and model IDs must be supported by your configured runtime.</span><button type="button" disabled={busy || (modelProviderDraft === (selectedAgent.configuration.provider ?? "") && modelNameDraft === (selectedAgent.configuration.model ?? "") && modelEndpointDraft === (selectedAgent.configuration.endpoint ?? ""))} onClick={() => void perform(() => saveAgentConfiguration({ ...selectedAgent.configuration, provider: modelProviderDraft.trim() || null, model: modelNameDraft.trim() || null, endpoint: modelEndpointDraft.trim() || null }))} className="luma-btn-primary">Save model settings</button></div>
+                      <BudgetSettings key={selectedAgent.id} configuration={selectedAgent.configuration} busy={busy} onSave={(configuration) => void perform(() => saveAgentConfiguration(configuration))} />
                     </section>
 
                     <section data-settings-section="instructions" className="luma-settings-section">
@@ -4780,6 +4798,7 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
                 </div>;
               })}
               {inboxQuestions.map(inboxTask)}
+              {inboxPaused.map(inboxTask)}
               {inboxFailures.length > 1 && <div className="luma-inbox-group">
                 <button type="button" aria-expanded={showEachFailure} onClick={() => { if (showEachFailure) closeTaskRecovery(); setFailuresOpen(!showEachFailure); }}><strong>{inboxFailures.length} tasks didn't finish</strong><span>{showEachFailure ? "Hide" : "Review"}</span></button>
                 {inboxFailures.some((task) => task.status === "failed") && <button type="button" className="luma-inspector-action is-ghost" onClick={() => dismiss(inboxFailures.filter((task) => task.status === "failed").map((task) => task.id))}>Dismiss failed</button>}
@@ -4799,6 +4818,7 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
             </section>}
             <section>
               <h3>In progress</h3>
+              {usageSummary?.blocked && <p className="mb-2 text-[11.5px] leading-5 text-[var(--luma-text-muted)]">{usageSummary.blocked} New work waits until tomorrow or until you raise the limit.</p>}
               {inspectorActiveTasks.length === 0 ? <p className="luma-inspector-empty">Nothing running right now.</p> : inspectorActiveTasks.map((task) => <button key={task.id} type="button" className={`luma-inspector-task ${selectedTaskId === task.conversation_id ? "is-selected" : ""}`} onClick={() => { setSelectedTaskId(task.conversation_id); setActiveTab("chat"); }}>
                 <span className="luma-inspector-task-avatar"><MascotAvatar seed={selectedAgent?.name ?? "Teammate"} mascot={selectedAgent?.configuration.mascot} size={28} activity={taskMascotActivity(task)} /></span>
                 <span className="min-w-0 flex-1"><span className="luma-inspector-task-title">{task.title || task.request}</span><span className="luma-inspector-task-subtitle"><i className="luma-task-mark" data-status={task.status} aria-hidden="true" />{statusLabel(task.status)}</span></span>

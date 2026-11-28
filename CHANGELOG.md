@@ -2,6 +2,28 @@
 
 All notable changes to Luma are documented here.
 
+## [Unreleased]
+
+### Added
+
+- Usage records for every model call a Teammate makes, with per-task and
+  per-Teammate totals in Desktop.
+- Per-model prices in `config.toml`.
+- Optional daily and per-task Teammate budgets in dollars or tokens.
+
+### Changed
+
+- Cost is no longer estimated at a flat rate. Models without a configured price
+  have an unknown cost.
+
+### Fixed
+
+- Compaction, safety checks, retries, summaries and chat titles are now counted.
+- OpenAI-compatible providers are asked for usage, and cached and thinking
+  tokens are read.
+- The gateway no longer drops Teammate tool results, which had left finished
+  tool actions marked as uncertain.
+
 ## [1.0.0-beta.3] - 2026-11-28
 
 This beta installs Luma Desktop as a normal application that is set up during
