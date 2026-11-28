@@ -204,7 +204,7 @@ async fn run() -> Result<()> {
     // ReAct model (shared by action selection and final responses)
     // ========================================================
 
-    let model = DynamicModel::new(&config.model).with_prices(&config.pricing);
+    let model = DynamicModel::new(&config.model, &config.pricing);
     let react = react::ReAct::new(model.clone(), &tools);
 
     // ========================================================
@@ -354,7 +354,7 @@ async fn run_desktop_server() -> Result<()> {
     // ReAct
     // ========================================================
 
-    let model = model::DynamicModel::new(&config.model).with_prices(&config.pricing);
+    let model = model::DynamicModel::new(&config.model, &config.pricing);
     let react = react::ReAct::new(model.clone(), &tools);
 
     // ========================================================

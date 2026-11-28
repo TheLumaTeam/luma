@@ -79,13 +79,14 @@ pub struct DynamicModel {
 
 impl DynamicModel {
     /// Price each call from the user's `[[pricing]]` entries.
-    pub fn with_prices(mut self, prices: &[ModelPrice]) -> Self {
+    fn with_prices(mut self, prices: &[ModelPrice]) -> Self {
         self.prices = prices.into();
         self
     }
 
-    pub fn new(config: &ModelConfig) -> Self {
-        Self::wrap(create_model(config), &config.provider, &config.name)
+    /// Prices are required so that no caller can leave its calls unpriced.
+    pub fn new(config: &ModelConfig, prices: &[ModelPrice]) -> Self {
+        Self::wrap(create_model(config), &config.provider, &config.name).with_prices(prices)
     }
 
     fn wrap(model: Box<dyn Model>, provider: &str, name: &str) -> Self {

@@ -331,7 +331,7 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
         ]);
         registry.retain(&retained);
     }
-    let model = DynamicModel::new(&model_config);
+    let model = DynamicModel::new(&model_config, &config.pricing);
     let title_model = model.clone();
     let react = if agent_record.kind == crate::runtime::AgentKind::Teammates {
         ReAct::new_teammate(model.clone(), &registry)
