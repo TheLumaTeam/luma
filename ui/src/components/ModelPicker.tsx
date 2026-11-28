@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { SupportedModel, SupportedProvider } from "../protocol";
 import { theme } from "../theme";
 import { useTerminalMouse } from "../hooks/useTerminalMouse";
+import { isTerminalControlInput } from "../hooks/isTerminalControlInput";
 import { usePulseColor } from "../hooks/usePulseColor";
 
 type Props = {
@@ -151,7 +152,7 @@ export function ModelPicker({
   });
 
   useInput((input, key) => {
-    if (/^\u001B?\[(?:<\d+;\d+;\d+[Mm]|\d+;\d+R)$/.test(input)) return;
+    if (isTerminalControlInput(input)) return;
     if (key.escape) {
       onClose();
       return;

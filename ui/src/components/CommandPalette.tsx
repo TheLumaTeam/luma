@@ -5,6 +5,7 @@ import { useMemo, useRef, useState } from "react";
 import type { CommandDescriptor } from "../protocol";
 import { theme } from "../theme";
 import { useTerminalMouse } from "../hooks/useTerminalMouse";
+import { isTerminalControlInput } from "../hooks/isTerminalControlInput";
 
 function fuzzyScore(value: string, query: string): number | null {
   const candidate = value.toLowerCase();
@@ -87,6 +88,7 @@ export function CommandPalette({
   });
 
   useInput((input, key) => {
+    if (isTerminalControlInput(input)) return;
     if (key.escape) {
       onClose();
       return;

@@ -5,6 +5,7 @@ import { useMemo, useRef, useState } from "react";
 import type { Message } from "../state";
 import { theme } from "../theme";
 import { useTerminalMouse } from "../hooks/useTerminalMouse";
+import { isTerminalControlInput } from "../hooks/isTerminalControlInput";
 
 export function ConversationSearch({
   messages,
@@ -49,6 +50,7 @@ export function ConversationSearch({
   });
 
   useInput((input, key) => {
+    if (isTerminalControlInput(input)) return;
     if (key.escape) {
       onClose();
       return;

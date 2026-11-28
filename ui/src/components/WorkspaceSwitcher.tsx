@@ -5,6 +5,7 @@ import type { DOMElement } from "ink";
 import type { ChatSummary } from "../protocol";
 import { theme } from "../theme";
 import { useTerminalMouse } from "../hooks/useTerminalMouse";
+import { isTerminalControlInput } from "../hooks/isTerminalControlInput";
 
 type WorkspaceEntry = {
   path: string;
@@ -109,6 +110,7 @@ export function WorkspaceSwitcher({
   });
 
   useInput((input, key) => {
+    if (isTerminalControlInput(input)) return;
     if (key.escape) {
       onClose();
       return;

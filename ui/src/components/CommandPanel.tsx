@@ -4,6 +4,7 @@ import type { DOMElement } from "ink";
 
 import { theme } from "../theme";
 import { useTerminalMouse } from "../hooks/useTerminalMouse";
+import { isTerminalControlInput } from "../hooks/isTerminalControlInput";
 
 type PanelId =
   | "git"
@@ -212,6 +213,7 @@ export function CommandPanel({
   });
 
   useInput((input, key) => {
+    if (isTerminalControlInput(input)) return;
     if (key.escape) {
       onClose();
       return;

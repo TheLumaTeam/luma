@@ -2,16 +2,10 @@ import { measureElement, useInput, useStdin, useStdout } from "ink";
 import type { DOMElement } from "ink";
 import { useEffect, useRef } from "react";
 
-export type TerminalMouseEvent = {
-  x: number;
-  y: number;
-  button: number;
-  action: "press" | "release" | "wheel";
-  shift: boolean;
-  alt: boolean;
-  ctrl: boolean;
-  wheelDirection: "up" | "down" | null;
-};
+import { MOUSE_DISABLE, MOUSE_ENABLE, parseMouseInput } from "./mouseEvents";
+import type { TerminalMouseEvent } from "./mouseEvents";
+
+export type { TerminalMouseEvent };
 
 type MouseHandler = (
   event: TerminalMouseEvent,
@@ -19,6 +13,21 @@ type MouseHandler = (
 ) => void;
 
 let mouseModeUsers = 0;
+let disableOnExit: (() => void) | null = null;
+
+function enableMouse(stdout: NodeJS.WriteStream) {
+  stdout.write(MOUSE_ENABLE);
+  // A crash or process.exit skips React cleanup, and a terminal left reporting
+  // the mouse prints garbage and cannot select text.
+  disableOnExit = () => stdout.write(MOUSE_DISABLE);
+  process.once("exit", disableOnExit);
+}
+
+function disableMouse(stdout: NodeJS.WriteStream) {
+  stdout.write(MOUSE_DISABLE);
+  if (disableOnExit) process.removeListener("exit", disableOnExit);
+  disableOnExit = null;
+}
 
 /** Enables SGR mouse reporting and translates terminal coordinates into Ink's layout space.
  * Keep Shift-modified mouse gestures reserved for the terminal emulator: users can
@@ -37,10 +46,10 @@ export function useTerminalMouse(
 
   useEffect(() => {
     if (!isRawModeSupported || !stdout.isTTY) return;
-    if (mouseModeUsers++ === 0) stdout.write("\u001B[?1002h\u001B[?1006h");
+    if (mouseModeUsers++ === 0) enableMouse(stdout);
     return () => {
       mouseModeUsers = Math.max(0, mouseModeUsers - 1);
-      if (mouseModeUsers === 0) stdout.write("\u001B[?1002l\u001B[?1006l");
+      if (mouseModeUsers === 0) disableMouse(stdout);
     };
   }, [isRawModeSupported, stdout]);
 
@@ -66,21 +75,9 @@ export function useTerminalMouse(
       return;
     }
 
-    const match = /^\u001B?\[<(\d+);(\d+);(\d+)([Mm])$/.exec(input);
-    if (!match) return;
-    const code = Number(match[1]);
-    const event: TerminalMouseEvent = {
-      x: Number(match[2]) - 1,
-      y: Number(match[3]) - 1 - originRow.current,
-      button: code & 3,
-      action:
-        (code & 64) !== 0 ? "wheel" : match[4] === "m" ? "release" : "press",
-      shift: (code & 4) !== 0,
-      alt: (code & 8) !== 0,
-      ctrl: (code & 16) !== 0,
-      wheelDirection:
-        (code & 64) === 0 ? null : (code & 1) === 0 ? "up" : "down",
-    };
+    const report = parseMouseInput(input);
+    if (!report) return;
+    const event = { ...report, y: report.y - originRow.current };
 
     // Shift is the conventional terminal-emulator escape hatch from mouse
     // reporting. Never turn a text-selection gesture into a Luma click/scroll.
