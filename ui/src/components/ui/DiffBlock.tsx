@@ -22,7 +22,18 @@ function colors(row: DiffRow): { color?: string; backgroundColor?: string } {
 }
 
 /** A diff with full-width line backgrounds. `columns` is the terminal's width. */
-export function DiffBlock({ diff, columns }: { diff: string; columns: number }) {
+export function DiffBlock({
+  diff,
+  columns,
+  from = 0,
+  count = Number.POSITIVE_INFINITY,
+}: {
+  diff: string;
+  columns: number;
+  /** The first row to draw, and how many, when the diff is paged. */
+  from?: number;
+  count?: number;
+}) {
   const parsed = useMemo(() => parseDiff(diff), [diff]);
   const width = Math.max(8, columns - PAD * 2);
   const recognised = parsed.added + parsed.removed > 0;
@@ -37,7 +48,7 @@ export function DiffBlock({ diff, columns }: { diff: string; columns: number }) 
 
   return (
     <Box flexDirection="column">
-      {parsed.rows.map((row, index) => (
+      {parsed.rows.slice(from, from + count).map((row, index) => (
         <Text key={index} {...colors(row)}>
           {wrapDiffRow(row, width, isNarrow(columns)).join("\n")}
         </Text>

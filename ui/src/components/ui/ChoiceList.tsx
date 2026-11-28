@@ -21,6 +21,7 @@ export function ChoiceList({
   active,
   maxRows = 10,
   keys = true,
+  hover = true,
 }: {
   items: Choice[];
   index: number;
@@ -30,6 +31,11 @@ export function ChoiceList({
   maxRows?: number;
   /** False when the screen around the list reads the keys itself. */
   keys?: boolean;
+  /**
+   * False when actions sit below the list: moving the mouse down to one would
+   * otherwise drag the choice across the rows in between.
+   */
+  hover?: boolean;
 }) {
   const { stdout } = useStdout();
   const root = useRef<DOMElement>(null);
@@ -83,7 +89,9 @@ export function ChoiceList({
     }
     const row = rows.current.findIndex((element) => contains(element));
     if (row < 0) return;
-    if (event.action === "move") move(start + row);
+    if (event.action === "move") {
+      if (hover) move(start + row);
+    }
     else if (event.action === "press" && event.button === 0) {
       move(start + row);
       activate(start + row);

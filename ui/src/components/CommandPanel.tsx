@@ -1,35 +1,64 @@
 import { Box, Text, useInput } from "ink";
-import { useEffect, useMemo, useRef, useState } from "react";
 import type { DOMElement } from "ink";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { theme } from "../theme";
 import { useTerminalMouse } from "../hooks/useTerminalMouse";
 import { isTerminalControlInput } from "../hooks/isTerminalControlInput";
+import { APPROVAL_DELAY_MS } from "../approval";
+import { ActionRow } from "./ui/ActionRow";
+import type { Action } from "./ui/ActionRow";
+import { ChoiceList } from "./ui/ChoiceList";
+import { clampIndex, moveIndex } from "./ui/choices";
+import { parseDiff } from "./ui/diff";
+import { KeyHints } from "./ui/KeyHints";
+import { safeText } from "./ui/layout";
+import { GIT_VIEWS, panelKind, recordActions, rowActivation } from "./panels/keys";
+import type { PanelId, PanelRecord } from "./panels/keys";
+import { InfoPanel } from "./panels/InfoPanel";
+import { GitViews, PAGE, PagedOutput, previewLength } from "./panels/PreviewPanel";
+import { RecordDetail } from "./panels/RecordsPanel";
+import { fileMatches, parseRecords, recordChoice, recordKey } from "./panels/records";
 
-type PanelId =
-  | "git"
-  | "files"
-  | "find_files"
-  | "search"
-  | "doctor"
-  | "monitor"
-  | "teammates"
-  | "tasks"
-  | "approvals"
-  | "schedules"
-  | "memory"
-  | "history"
-  | "history_show"
-  | "history_delete"
-  | "history_prune"
-  | "workspace"
-  | "status"
-  | "version"
-  | "tools"
-  | "skills"
-  | "plugins"
-  | "mcp"
-  | "context";
+/** What the typed line is for, in the panels that take one. */
+const prompts: Partial<Record<PanelId, string>> = {
+  search: "Type a pattern, then press Enter",
+  files: "Workspace root. Type a folder path, then press Enter",
+  find_files: "Type part of a path, then press Enter",
+  history: "Type to search; workspace:, model: and tool: filter. Press Enter",
+  memory: "Type to filter, then press Enter",
+  history_show: "Conversation ID: type a saved conversation's ID",
+  history_delete: "ID to permanently delete: type the exact conversation ID",
+  history_prune: "Type confirm to permanently delete all saved conversations",
+};
+
+/** The word for what Enter does with a typed line. */
+const submitWord: Partial<Record<PanelId, string>> = {
+  search: "search",
+  files: "open",
+  find_files: "find",
+  history: "search",
+  memory: "filter",
+  history_show: "show",
+  history_delete: "delete",
+  history_prune: "delete all",
+};
+
+const empty: Partial<Record<PanelId, string>> = {
+  tasks: "No tasks yet. Give a Teammate something to do with /teammates.",
+  approvals: "No pending approvals. Press Esc to return.",
+  schedules: "Nothing is scheduled. Ask Luma to schedule a task.",
+  memory: "No saved memory matches. Ask Luma to remember something.",
+  history: "No saved conversation matches. Try other words.",
+  search: "Nothing matched. Try another pattern.",
+  find_files: "No file matched. Try part of its name.",
+  files: "This folder is empty. Type another path.",
+  git: "No changed files.",
+  mcp: "No MCP servers are configured. Add one with luma mcp.",
+  plugins: "No plugins are installed. Add one with luma plugins.",
+};
+
+const isDiffView = (view: string) => view.startsWith("diff");
 
 export function CommandPanel({
   id,
@@ -58,69 +87,78 @@ export function CommandPanel({
 }) {
   const [query, setQuery] = useState("");
   const [gitView, setGitView] = useState("status");
-  const [selected, setSelected] = useState(0);
   const [outputOffset, setOutputOffset] = useState(0);
   const [filter, setFilter] = useState("");
   const [filtering, setFiltering] = useState(false);
   const rootElement = useRef<DOMElement>(null);
-  const recordElements = useRef<Array<DOMElement | null>>([]);
-  const approveElement = useRef<DOMElement>(null);
-  const denyElement = useRef<DOMElement>(null);
-  const taskActionElement = useRef<DOMElement>(null);
-  const gitActionElements = useRef<Array<{ action: string; element: DOMElement | null }>>([]);
-  const closeElement = useRef<DOMElement>(null);
+  const filterElement = useRef<DOMElement>(null);
   const onRunRef = useRef(onRun);
   onRunRef.current = onRun;
-  const records = useMemo(() => {
-    if (!output) return [] as Record<string, unknown>[];
-    try {
-      const parsed: unknown = JSON.parse(output);
-      if (Array.isArray(parsed))
-        return parsed.filter(
-          (item): item is Record<string, unknown> =>
-            typeof item === "object" && item !== null,
-        );
-      if (typeof parsed === "object" && parsed !== null) {
-        return Object.values(parsed as Record<string, unknown>)
-          .flatMap((value) => (Array.isArray(value) ? value : []))
-          .filter(
-            (item): item is Record<string, unknown> =>
-              typeof item === "object" && item !== null,
-          );
-      }
-    } catch {
-      /* Plain-text command output is rendered below. */
-    }
-    if (id === "files") {
-      return output
-        .split("\n")
-        .filter(
-          (line) => line.trim() && !line.startsWith("... [listing capped"),
-        )
-        .map((path): Record<string, unknown> => ({
-          path: path.trim(),
-          directory: path.trim().endsWith("/"),
-        }));
-    }
-    return [] as Record<string, unknown>[];
-  }, [id, output]);
-  const active = records[selected];
-  const outputLines = useMemo(
-    () =>
-      (output ?? "")
-        .split("\n")
-        .filter(
-          (line) =>
-            !filter ||
-            line.toLocaleLowerCase().includes(filter.toLocaleLowerCase()),
-        ),
-    [output, filter],
-  );
-  const visibleOutput = outputLines.slice(outputOffset, outputOffset + 14);
+  const kind = panelKind(id);
+
+  // A refresh empties `output` while it loads, and reading a file replaces it
+  // with the file's text. The last list and the last preview are kept apart.
+  const reading = useRef(false);
+  const [shown, setShown] = useState<{ list: string | null; preview: string | null }>({
+    list: output,
+    preview: null,
+  });
   useEffect(() => {
-    setSelected((value) => Math.max(0, Math.min(value, records.length - 1)));
-    setOutputOffset(0);
-  }, [records.length]);
+    if (output === null) return;
+    setShown((current) =>
+      reading.current ? { ...current, preview: output } : { list: output, preview: null },
+    );
+  }, [output]);
+  const list = shown.list;
+
+  const allRecords = useMemo(() => (list ? parseRecords(id, list) : []), [id, list]);
+  const needle = filter.toLocaleLowerCase();
+  const records = useMemo(
+    () =>
+      id === "tasks" && needle
+        ? allRecords.filter((record) => JSON.stringify(record).toLocaleLowerCase().includes(needle))
+        : allRecords,
+    [id, allRecords, needle],
+  );
+
+  // The choice is remembered by record, not by position, because a refresh can
+  // reorder or remove rows.
+  const keys = records.map(recordKey);
+  const chosen = useRef<{ key: string; index: number } | null>(null);
+  const settledAt = useRef(0);
+  const [, redraw] = useState(0);
+  const found = chosen.current ? keys.indexOf(chosen.current.key) : -1;
+  const selected =
+    found >= 0 ? found : clampIndex(chosen.current?.index ?? 0, records.length);
+  if (records.length > 0) {
+    // Another record slid under the highlight without the user choosing it.
+    if (chosen.current && found < 0) settledAt.current = Date.now();
+    chosen.current = { key: keys[selected]!, index: selected };
+  }
+  const active: PanelRecord | undefined = records[selected];
+  const select = (index: number) => {
+    const key = keys[index];
+    if (key === undefined) return;
+    chosen.current = { key, index };
+    settledAt.current = 0;
+    redraw((value) => value + 1);
+  };
+
+  const preview = shown.preview;
+  const diffing = id === "git" && isDiffView(gitView);
+  const matches = id === "search" && list !== null ? fileMatches(list) : null;
+  const textShown = preview ?? matches ?? (records.length === 0 ? list : null);
+  const filtered = useMemo(
+    () =>
+      textShown === null || !needle || id === "tasks"
+        ? textShown
+        : textShown.split("\n").filter((line) => line.toLocaleLowerCase().includes(needle)).join("\n"),
+    [textShown, needle, id],
+  );
+  const total = filtered === null ? 0 : previewLength(filtered, diffing);
+  const lastOffset = Math.max(0, total - PAGE);
+
+  useEffect(() => setOutputOffset(0), [records.length, shown.preview]);
   useEffect(() => {
     if (id !== "tasks" && id !== "approvals" && id !== "monitor") return;
     const interval = setInterval(
@@ -129,87 +167,100 @@ export function CommandPanel({
     );
     return () => clearInterval(interval);
   }, [id]);
-  const title = (
-    {
-      git: "Git Explorer",
-      files: "Workspace Explorer",
-      find_files: "Fuzzy File Finder",
-      search: "Workspace Search",
-      doctor: "Workspace Diagnostics",
-      monitor: "Live System Monitor",
-      teammates: "Teammate Control Center",
-      tasks: "Task Monitor",
-      approvals: "Approval Inbox",
-      schedules: "Schedules",
-      memory: "Memory Explorer",
-      history: "Conversation Search",
-      history_show: "Conversation Inspector",
-      history_delete: "Delete Conversation",
-      history_prune: "Prune Conversation History",
-      workspace: "Active Workspace",
-      status: "Runtime Status",
-      version: "Luma Version",
-      tools: "Available Tools",
-      skills: "Installed Skills",
-      plugins: "Plugins",
-      mcp: "MCP Connections",
-      context: "Context Inspector",
-    } satisfies Record<PanelId, string>
-  )[id];
+
+  const run = (target: string, argument: string | null) => {
+    reading.current = target === "read_file";
+    onRun(target, argument);
+  };
+
+  const showGit = (view: string) => {
+    if (view === "stage" || view === "unstage") {
+      setGitView(view);
+      setQuery("");
+      return;
+    }
+    if (view === "diff_selected") {
+      if (typeof active?.path !== "string") return;
+      view = `diff:${active.path}`;
+    }
+    setGitView(view);
+    setOutputOffset(0);
+    run("git", view);
+  };
+
+  /** Opens a file or folder row. */
+  const open = (record: PanelRecord, byClick: boolean) => {
+    if (typeof record.path !== "string") return;
+    if (record.directory === true) run("files", record.path);
+    // In the workspace list a click attaches; Enter reads.
+    else if (byClick && id === "files") onAttach(record.path);
+    else run("read_file", record.path);
+  };
+
+  const act = (action: string, record: PanelRecord | undefined) => {
+    if (!record || !recordActions(id, record).some((offered) => offered.id === action)) return;
+    if (Date.now() - settledAt.current < APPROVAL_DELAY_MS) return;
+    const recordId = String(record.id);
+    if (action === "approve") onAction("approval_resolve", recordId, true);
+    else if (action === "deny") onAction("approval_resolve", recordId, false);
+    else if (action === "cancel") onAction("task_cancel", recordId);
+    else if (action === "retry") onAction("task_retry", recordId);
+    else if (action === "attach") onAttach(String(record.path));
+    else if (action === "read" || action === "browse") open(record, false);
+    else if (action === "diff") showGit(`diff:${String(record.path)}`);
+  };
+
+  /** What Enter does where it does not simply open or select a row. */
+  const submit = () => {
+    const typed = query.trim();
+    if (id === "git" && (gitView === "stage" || gitView === "unstage")) {
+      if (typed) run("git", `${gitView}:${typed}`);
+    } else if (id === "git") run("git", gitView);
+    else if (id === "files" && typed) run("files", typed);
+    else if ((id === "files" || id === "find_files") && active) open(active, false);
+    else if (id === "find_files") {
+      if (typed) run("find_files", typed);
+    } else if (id === "history_show" || id === "history_delete" || id === "history_prune") {
+      if (typed) run(id, typed);
+    } else run(id, typed || null);
+  };
+
+  const jumpToChange = (direction: 1 | -1) => {
+    if (filtered === null) return;
+    const rows = parseDiff(filtered).rows;
+    const isChange = (index: number) => rows[index]?.kind === "add" || rows[index]?.kind === "del";
+    const current = rows.findIndex((_, index) => index >= outputOffset && isChange(index));
+    const anchor = current < 0 ? outputOffset : current;
+    for (let index = anchor + direction; index >= 0 && index < rows.length; index += direction)
+      if (isChange(index)) {
+        setOutputOffset(Math.min(index, lastOffset));
+        return;
+      }
+  };
+
+  /** Changing the filter is the user's own doing, so the choice starts over. */
+  const changeFilter = (next: (value: string) => string) => {
+    chosen.current = null;
+    setFilter(next);
+    setOutputOffset(0);
+  };
+  const startFilter = () => {
+    setFiltering(true);
+    changeFilter(() => "");
+  };
 
   useTerminalMouse(rootElement, (event, contains) => {
-    if (event.action === "wheel" && contains(rootElement.current)) {
-      if (records.length > 0)
-        setSelected((value) => Math.max(0, Math.min(records.length - 1, value + (event.wheelDirection === "down" ? 1 : -1) * 3)));
-      else setOutputOffset((value) => Math.max(0, Math.min(Math.max(0, outputLines.length - 14), value + (event.wheelDirection === "down" ? 3 : -3))));
+    if (event.action === "wheel") {
+      // Lists handle the wheel over their own rows.
+      if (records.length === 0 || preview !== null)
+        if (contains(rootElement.current))
+          setOutputOffset((value) =>
+            Math.max(0, Math.min(lastOffset, value + (event.wheelDirection === "down" ? 3 : -3))),
+          );
       return;
     }
-    if (event.action !== "press" || event.button !== 0) return;
-    if (contains(closeElement.current)) { onClose(); return; }
-    const gitAction = gitActionElements.current.find(({ element }) => contains(element));
-    if (id === "git" && gitAction) {
-      if (gitAction.action === "stage" || gitAction.action === "unstage") {
-        setGitView(gitAction.action);
-        setQuery("");
-      } else if (gitAction.action === "diff_selected") {
-        const path = typeof records[selected]?.path === "string" ? String(records[selected]?.path) : null;
-        if (path) { setGitView(`diff:${path}`); onRun("git", `diff:${path}`); }
-      } else {
-        setGitView(gitAction.action);
-        onRun("git", gitAction.action);
-      }
-      return;
-    }
-    const selectedRecord = records[selected];
-    const selectedId = typeof selectedRecord?.id === "string" ? selectedRecord.id : null;
-    const selectedStatus = typeof selectedRecord?.status === "string" ? selectedRecord.status : "";
-    if (id === "approvals" && selectedId && contains(approveElement.current)) {
-      onAction("approval_resolve", selectedId, true);
-      return;
-    }
-    if (id === "approvals" && selectedId && contains(denyElement.current)) {
-      onAction("approval_resolve", selectedId, false);
-      return;
-    }
-    if (id === "tasks" && selectedId && contains(taskActionElement.current)) {
-      if (["queued", "running", "waiting_for_input", "waiting_for_approval"].includes(selectedStatus)) onAction("task_cancel", selectedId);
-      else if (["failed", "interrupted"].includes(selectedStatus)) onAction("task_retry", selectedId);
-      return;
-    }
-    const row = recordElements.current.findIndex((element) => contains(element));
-    if (row < 0) return;
-    setSelected(row);
-    const record = records[row];
-    if (!record) return;
-    const recordId = typeof record.id === "string" ? record.id : null;
-    const status = typeof record.status === "string" ? record.status : "";
-    if (id === "approvals" && recordId) onAction("approval_resolve", recordId, true);
-    else if (id === "tasks" && recordId && ["queued", "running", "waiting_for_input", "waiting_for_approval"].includes(status)) onAction("task_cancel", recordId);
-    else if ((id === "files" || id === "find_files") && typeof record.path === "string") {
-      if (record.directory === true) onRun("files", record.path);
-      else if (id === "files") onAttach(record.path);
-      else onRun("read_file", record.path);
-    }
+    if (event.action === "press" && event.button === 0 && contains(filterElement.current))
+      startFilter();
   });
 
   useInput((input, key) => {
@@ -222,12 +273,8 @@ export function CommandPanel({
       onDismissNotice();
       return;
     }
-    if (key.upArrow) {
-      setSelected((value) => Math.max(0, value - 1));
-      return;
-    }
-    if (key.downArrow) {
-      setSelected((value) => Math.min(records.length - 1, value + 1));
+    if (key.upArrow || key.downArrow) {
+      select(moveIndex(selected, key.downArrow ? 1 : -1, records.length));
       return;
     }
     if (key.pageUp) {
@@ -235,164 +282,62 @@ export function CommandPanel({
       return;
     }
     if (key.pageDown) {
-      setOutputOffset((value) =>
-        Math.min(Math.max(0, outputLines.length - 14), value + 10),
-      );
+      setOutputOffset((value) => Math.min(lastOffset, value + 10));
       return;
     }
     if (key.ctrl && input.toLowerCase() === "f" && !filtering) {
-      setFiltering(true);
-      setFilter("");
+      startFilter();
       return;
     }
     if (filtering) {
-      if (key.escape || key.return) {
+      if (key.return) {
         setFiltering(false);
         return;
       }
       if (key.backspace || key.delete) {
-        setFilter((value) => value.slice(0, -1));
-        setOutputOffset(0);
+        changeFilter((value) => value.slice(0, -1));
         return;
       }
       if (!key.ctrl && !key.meta && input.length === 1) {
-        setFilter((value) => value + input);
-        setOutputOffset(0);
+        changeFilter((value) => value + input);
         return;
       }
     }
-    const recordId = typeof active?.id === "string" ? active.id : null;
-    const status = typeof active?.status === "string" ? active.status : "";
-    if (recordId && id === "approvals" && input.toLowerCase() === "a") {
-      onAction("approval_resolve", recordId, true);
+    const letter = input.toLowerCase();
+    if (id === "approvals" && (letter === "a" || letter === "d")) {
+      act(letter === "a" ? "approve" : "deny", active);
       return;
     }
-    if (recordId && id === "approvals" && input.toLowerCase() === "d") {
-      onAction("approval_resolve", recordId, false);
+    if (id === "tasks" && (letter === "c" || letter === "r")) {
+      act(letter === "c" ? "cancel" : "retry", active);
       return;
     }
-    if (
-      recordId &&
-      id === "tasks" &&
-      input.toLowerCase() === "c" &&
-      [
-        "queued",
-        "running",
-        "waiting_for_input",
-        "waiting_for_approval",
-      ].includes(status)
-    ) {
-      onAction("task_cancel", recordId);
-      return;
-    }
-    if (
-      recordId &&
-      id === "tasks" &&
-      input.toLowerCase() === "r" &&
-      ["failed", "interrupted"].includes(status)
-    ) {
-      onAction("task_retry", recordId);
-      return;
-    }
-    if (id === "git" && !query && ["1", "2", "3", "4", "7"].includes(input)) {
-      const next =
-        (
-          {
-            "1": "status",
-            "2": "diff",
-            "3": "log",
-            "4": "branches",
-            "7": "diff_staged",
-          } as Record<string, string>
-        )[input] ?? "status";
-      setGitView(next);
-      onRun("git", next);
-      return;
-    }
-    if (id === "git" && input === "8") {
-      setGitView("status_json");
-      onRun("git", "status_json");
-      return;
-    }
-    if (
-      id === "git" &&
-      input.toLowerCase() === "d" &&
-      typeof active?.path === "string"
-    ) {
-      setGitView(`diff:${active.path}`);
-      setOutputOffset(0);
-      onRun("git", `diff:${active.path}`);
-      return;
-    }
-    if (
-      id === "git" &&
-      gitView.startsWith("diff") &&
-      (input.toLowerCase() === "n" || input.toLowerCase() === "p")
-    ) {
-      const direction = input.toLowerCase() === "n" ? 1 : -1;
-      const current = outputLines.findIndex(
-        (line, index) =>
-          index >= outputOffset &&
-          ((line.startsWith("+") && !line.startsWith("+++")) ||
-            (line.startsWith("-") && !line.startsWith("---"))),
-      );
-      const anchor = current < 0 ? outputOffset : current;
-      for (
-        let index = anchor + direction;
-        index >= 0 && index < outputLines.length;
-        index += direction
-      ) {
-        const line = outputLines[index] ?? "";
-        if (
-          (line.startsWith("+") && !line.startsWith("+++")) ||
-          (line.startsWith("-") && !line.startsWith("---"))
-        ) {
-          setOutputOffset(
-            Math.min(index, Math.max(0, outputLines.length - 14)),
-          );
-          break;
-        }
+    if (id === "git") {
+      // Digits choose a view until a path is being typed.
+      const view = GIT_VIEWS.find((item) => item.keyName === input && item.id !== "diff_selected");
+      if (view && !query) {
+        showGit(view.id);
+        return;
       }
-      return;
-    }
-    if (id === "git" && !query && ["5", "6"].includes(input)) {
-      setGitView(input === "5" ? "stage" : "unstage");
-      setQuery("");
-      return;
+      if (letter === "d" && typeof active?.path === "string") {
+        showGit(`diff:${active.path}`);
+        return;
+      }
+      if (diffing && (letter === "n" || letter === "p")) {
+        jumpToChange(letter === "n" ? 1 : -1);
+        return;
+      }
     }
     if (key.return) {
-      if (id === "git" && (gitView === "stage" || gitView === "unstage")) {
-        if (query.trim()) onRun("git", `${gitView}:${query.trim()}`);
-      } else if (id === "git") onRun("git", gitView);
-      else if (id === "files" && query.trim()) onRun("files", query.trim());
-      else if (id === "files" && typeof active?.path === "string") {
-        if (active.directory === true) onRun("files", active.path);
-        else onRun("read_file", active.path);
-      } else if (id === "find_files" && typeof active?.path === "string")
-        onRun("read_file", active.path);
-      else if (id === "find_files" && query.trim())
-        onRun("find_files", query.trim());
-      else if (id === "search" || id === "history" || id === "memory")
-        onRun(id, query.trim() || null);
-      else if (id === "history_show") {
-        if (query.trim()) onRun("history_show", query.trim());
-      } else if (id === "history_delete") {
-        if (query.trim()) onRun("history_delete", query.trim());
-      } else if (id === "history_prune") {
-        if (query.trim()) onRun("history_prune", query.trim());
-      } else onRun(id, query.trim() || null);
+      // Enter never acts on an approval or a task.
+      submit();
       return;
     }
     if (key.backspace || key.delete) {
       setQuery((value) => value.slice(0, -1));
       return;
     }
-    if (
-      (id === "files" || id === "find_files") &&
-      input.toLowerCase() === "a" &&
-      typeof active?.path === "string" &&
-      active.directory !== true
-    ) {
+    if ((id === "files" || id === "find_files") && letter === "a" && active && active.directory !== true && typeof active.path === "string") {
       onAttach(active.path);
       return;
     }
@@ -400,305 +345,107 @@ export function CommandPanel({
       setQuery((value) => value + input);
   });
 
+  const staging = id === "git" && (gitView === "stage" || gitView === "unstage");
+  const prompt = staging ? "Workspace-relative path: type it, then press Enter" : prompts[id];
+  const submitLabel = staging ? gitView : submitWord[id];
+  const listShown = kind !== "info" || id === "context";
+  const rows = listShown ? records.map((record, index) => recordChoice(id, record, index)) : [];
+  const offered: Action[] = active && listShown ? recordActions(id, active) : [];
+  const typedAction: Action[] =
+    query.trim() && submitLabel ? [{ id: "submit", label: submitLabel, keyName: "enter" }] : [];
+  const actions = [...offered.filter(() => !typedAction.length), ...typedAction];
+  const nothing =
+    !loading && !error && list !== null && records.length === 0 &&
+    (list.trim() === "" || list.trim() === "[]" || /^\{\s*("[a-z_]+": \[\],?\s*)+\}$/.test(list.trim()) || (id === "git" && gitView === "status_json"));
+  const filterShown = filtering || filter !== "";
+
   return (
-    <Box
-      ref={rootElement}
-      flexDirection="column"
-      borderLeft
-      borderColor={theme.brand}
-      paddingLeft={1}
-      marginY={1}
-    >
-      <Box justifyContent="space-between">
-        <Text color={theme.text} bold>
-          {title}
+    <Box ref={rootElement} flexDirection="column">
+      {id === "git" ? <GitViews view={gitView} onChoose={showGit} /> : null}
+      {prompt ? (
+        <Text color={query ? theme.hi : theme.faint}>
+          {query ? safeText(query) : ""}
+          <Text color={theme.acc}>█</Text>
+          {query ? "" : ` ${prompt}`}
         </Text>
-        <Box ref={closeElement}><Text color={theme.chrome}>[ × close ]</Text></Box>
-      </Box>
-      {id === "git" ? (
-        <Box flexDirection="row" flexWrap="wrap" gap={1}>
-          {(["status", "diff", "log", "branches", "stage", "unstage", "diff_staged", "status_json", "diff_selected"] as const).map((action, index) => (
-            <Box key={action} ref={(element) => { gitActionElements.current[index] = { action, element }; }}>
-              <Text color={gitView === action ? theme.brand : theme.chrome}>
-                [{({ status: "Status", diff: "Diff", log: "Log", branches: "Branches", stage: "Stage", unstage: "Unstage", diff_staged: "Staged", status_json: "Changed files", diff_selected: "Diff selected" } as Record<string, string>)[action]}]
-              </Text>
-            </Box>
-          ))}
-          <Text color={theme.chrome}>N/P next/previous change · {gitView}</Text>
+      ) : null}
+      {id === "tasks" || filterShown ? (
+        <Box ref={filterElement}>
+          <Text color={filterShown ? theme.hi : theme.faint}>
+            {filtering
+              ? `Filter: ${filter}█`
+              : filter
+                ? `Filter: ${filter}`
+                : "ctrl+f to filter tasks"}
+          </Text>
         </Box>
-      ) : null}
-      {id === "git" && (gitView === "stage" || gitView === "unstage") ? (
-        <Text color={theme.brand}>
-          Workspace-relative path: {query || "type a file path, then Enter"}
-        </Text>
-      ) : null}
-      {id === "search" ? (
-        <Text color={theme.brand}>
-          ⌕ {query || "Type a pattern, then press Enter"}
-        </Text>
-      ) : null}
-      {id === "files" ? (
-        <Text color={theme.brand}>
-          Path: {query || "(workspace root) · type a file path to preview"}
-        </Text>
-      ) : null}
-      {id === "find_files" ? (
-        <Text color={theme.brand}>
-          ⌕{" "}
-          {query ||
-            "Type a path fragment, then Enter · Enter opens the selected result"}
-        </Text>
-      ) : null}
-      {id === "history" ? (
-        <Text color={theme.brand}>
-          Search · optional workspace:, model:, tool: filters:{" "}
-          {query || "type text, then press Enter"}
-        </Text>
-      ) : null}
-      {id === "memory" ? (
-        <Text color={theme.brand}>
-          Filter: {query || "Type to filter, then press Enter"}
-        </Text>
-      ) : null}
-      {id === "history_show" ? (
-        <Text color={theme.brand}>
-          Conversation ID: {query || "Enter a saved conversation ID"}
-        </Text>
-      ) : null}
-      {id === "history_delete" ? (
-        <Text color={theme.brand}>
-          ID to permanently delete: {query || "Enter the exact conversation ID"}
-        </Text>
-      ) : null}
-      {id === "history_prune" ? (
-        <Text color={theme.brand}>
-          Type confirm to permanently delete all saved conversations:{" "}
-          {query || ""}
-        </Text>
-      ) : null}
-      {id === "tasks" ? (
-        <Text color={theme.brand}>
-          ↑↓ select · C cancel active task · R retry failed task
-        </Text>
-      ) : null}
-      {id === "approvals" ? (
-        <Text color={theme.brand}>↑↓ select · A approve · D deny</Text>
       ) : null}
       {id === "context" ? (
-        <Text color={theme.muted}>
-          Source inventory, not a raw dump of hidden provider/system
-          instructions. Select an instruction file to inspect it.
+        <Text color={theme.dim}>
+          Source inventory, not a raw dump of hidden provider/system instructions.
+          Select an instruction file to inspect it.
         </Text>
       ) : null}
-      {loading ? (
-        <Text color={theme.muted}>Loading from Luma Core…</Text>
+      {loading && list === null ? <Text color={theme.dim}>Loading…</Text> : null}
+      {loading && reading.current ? <Text color={theme.dim}>Loading…</Text> : null}
+      {error ? (
+        <Text color={theme.rem}>{safeText(error).replace(/\s+/g, " ")} Press Esc to close.</Text>
       ) : null}
-      {error ? <Text color={theme.error}>{error}</Text> : null}
-      {records.length > 0 ? (
+      {nothing ? <Text color={theme.dim}>{empty[id] ?? "Nothing to show. Press Esc to close."}</Text> : null}
+      {rows.length > 0 ? (
         <Box flexDirection="column" marginTop={1}>
-          {records.slice(0, 18).map((record, index) => {
-            const name = String(
-              record.title ??
-                record.name ??
-                record.id ??
-                record.key ??
-                `Item ${index + 1}`,
-            );
-            const status = String(record.status ?? record.enabled ?? "");
-            return (
-              <Box key={String(record.id ?? record.key ?? index)} ref={(element) => { recordElements.current[index] = element; }}>
-              <Text
-                color={index === selected ? theme.brand : theme.text}
-                bold={index === selected}
-              >
-                {index === selected ? "› " : "  "}
-                {name}
-                {status ? `  ·  ${status}` : ""}
-                {typeof record.additions === "number" ||
-                typeof record.deletions === "number"
-                  ? `  +${String(record.additions ?? 0)} -${String(record.deletions ?? 0)}`
-                  : ""}
-              </Text>
-              </Box>
-            );
-          })}
-          {(id === "files" || id === "find_files") &&
-          active &&
-          typeof active.path === "string" ? (
-            <Text color={theme.brand}>
-              {active.directory === true
-                ? "Enter browse directory"
-                : "A attach selected file · Enter open/read"}
-            </Text>
-          ) : null}
-          {id === "monitor" ? (
-            <MonitorSummary records={records} />
-          ) : active ? (
-            <>
-              {id === "tasks" ? <TaskProgress record={active} /> : null}
-              {id === "approvals" ? (
-                <Box flexDirection="row" gap={2} marginTop={1}>
-                  <Box ref={approveElement}><Text color={theme.success}>[ Approve ]</Text></Box>
-                  <Box ref={denyElement}><Text color={theme.error}>[ Deny ]</Text></Box>
-                </Box>
-              ) : null}
-              {id === "tasks" ? (
-                <Box ref={taskActionElement} marginTop={1}>
-                  <Text color={theme.brand}>
-                    {["queued", "running", "waiting_for_input", "waiting_for_approval"].includes(String(active.status))
-                      ? "[ Cancel task ]"
-                      : ["failed", "interrupted"].includes(String(active.status))
-                        ? "[ Retry task ]"
-                        : ""}
-                  </Text>
-                </Box>
-              ) : null}
-              <Text color={theme.muted}>{JSON.stringify(active, null, 2)}</Text>
-            </>
-          ) : null}
-        </Box>
-      ) : output ? (
-        <Box flexDirection="column" marginTop={1}>
-          <Text color={theme.chrome}>{"─".repeat(48)}</Text>
-          {filtering ? (
-            <Text color={theme.brand}>
-              ⌕ {filter || "Type to filter output"}
-            </Text>
-          ) : filter ? (
-            <Text color={theme.brand}>
-              ⌕ {filter} · {outputLines.length} matching lines
-            </Text>
-          ) : null}
-          <Text color={theme.secondary}>{visibleOutput.join("\n")}</Text>
-          {outputLines.length > 14 ? (
-            <Text color={theme.chrome}>
-              Lines {outputOffset + 1}–
-              {Math.min(outputOffset + 14, outputLines.length)} of{" "}
-              {outputLines.length} · PgUp/PgDn
-            </Text>
-          ) : null}
+          <ChoiceList
+            items={rows}
+            index={selected}
+            onIndexChange={select}
+            onActivate={(rowId) => {
+              const record = records[rows.findIndex((row) => row.id === rowId)];
+              if (record && rowActivation(id) === "open") open(record, true);
+            }}
+            active
+            keys={false}
+            hover={!records.some((record) => recordActions(id, record).length > 0)}
+          />
         </Box>
       ) : null}
+      {active && (kind === "records" || id === "context") ? (
+        <RecordDetail id={id} record={active} />
+      ) : null}
+      {active && id === "search" && typeof active.snippet === "string" ? (
+        <Box marginTop={1} marginLeft={2}>
+          <Text color={theme.dim}>{safeText(active.snippet)}</Text>
+        </Box>
+      ) : null}
+      {actions.length > 0 ? (
+        <Box marginTop={1}>
+          <ActionRow
+            actions={actions}
+            onAction={(action) => (action === "submit" ? submit() : act(action, active))}
+            active
+          />
+        </Box>
+      ) : null}
+      {kind === "info" && id !== "context" && list !== null && !nothing ? (
+        <Box marginTop={1}>
+          <InfoPanel id={id} output={filtered ?? list} records={records} offset={outputOffset} />
+        </Box>
+      ) : null}
+      {kind !== "info" && !nothing && filtered !== null ? (
+        <Box marginTop={1}>
+          <PagedOutput text={filtered} offset={outputOffset} isDiff={diffing} />
+        </Box>
+      ) : null}
+      <Box marginTop={1}>
+        <KeyHints
+          hints={[
+            ...(rows.length ? ["↑↓ select"] : []),
+            ...(diffing ? ["n/p next/previous change"] : []),
+            ...(total > PAGE ? ["pgup/pgdn scroll"] : []),
+            ...(id !== "tasks" && !rows.length && list !== null ? ["ctrl+f filter"] : []),
+          ]}
+          close={{ label: "esc close", onClose }}
+        />
+      </Box>
     </Box>
   );
-}
-
-function TaskProgress({ record }: { record: Record<string, unknown> }) {
-  const checkpoint =
-    record.checkpoint && typeof record.checkpoint === "object"
-      ? (record.checkpoint as Record<string, unknown>)
-      : null;
-  const plan = typeof checkpoint?.plan === "string" ? checkpoint.plan : null;
-  const completed = Array.isArray(checkpoint?.completed_actions)
-    ? checkpoint.completed_actions.filter(
-        (item): item is string => typeof item === "string",
-      )
-    : [];
-  if (!plan && completed.length === 0) return null;
-  return (
-    <Box flexDirection="column" marginTop={1}>
-      <Text color={theme.brand} bold>
-        Task progress
-      </Text>
-      {plan ? (
-        <Text color={theme.secondary}>
-          Plan
-          {checkpoint?.plan_approved === true
-            ? " · approved"
-            : " · awaiting approval"}
-          {"\n"}
-          {plan}
-        </Text>
-      ) : null}
-      <Text color={theme.secondary}>Completed actions: {completed.length}</Text>
-      {completed.slice(-8).map((action, index) => (
-        <Text key={`${index}-${action}`} color={theme.success}>
-          ✓ {action}
-        </Text>
-      ))}
-    </Box>
-  );
-}
-
-function MonitorSummary({ records }: { records: Record<string, unknown>[] }) {
-  const agents = records.filter(
-    (record) =>
-      typeof record.agent_id === "string" && typeof record.name === "string",
-  );
-  const tasks = records.filter((record) => typeof record.task_id === "string");
-  const metric = (record: Record<string, unknown>) =>
-    record.metrics && typeof record.metrics === "object"
-      ? (record.metrics as Record<string, unknown>)
-      : {};
-  const sum = (key: string) =>
-    agents.reduce((total, agent) => total + number(metric(agent)[key]), 0);
-  const taskCounts = tasks.reduce<Record<string, number>>((counts, task) => {
-    const status = string(task.status, "unknown");
-    counts[status] = (counts[status] ?? 0) + 1;
-    return counts;
-  }, {});
-  const toolsStarted = sum("tools_started");
-  const toolsFinished = sum("tools_finished");
-  const toolFailures = sum("tool_failures");
-
-  return (
-    <Box flexDirection="column" marginTop={1}>
-      <Text color={theme.brand} bold>
-        System totals
-      </Text>
-      <Text color={theme.secondary}>
-        {agents.length} agents · {tasks.length} tasks (
-        {Object.entries(taskCounts)
-          .map(([status, count]) => `${count} ${status}`)
-          .join(", ") || "no task records"}
-        )
-      </Text>
-      <Text color={theme.secondary}>
-        {sum("total_tokens").toLocaleString()} tokens ·{" "}
-        {sum("prompt_tokens").toLocaleString()} in /{" "}
-        {sum("completion_tokens").toLocaleString()} out
-      </Text>
-      <Text color={theme.secondary}>
-        {toolsStarted} tools started · {toolsFinished} finished · {toolFailures}{" "}
-        failed
-      </Text>
-      {agents.length > 0 ? (
-        <>
-          <Text color={theme.brand} bold>
-            Agents
-          </Text>
-          {agents.slice(0, 8).map((agent) => (
-            <Text key={String(agent.agent_id)} color={theme.text}>
-              {string(agent.name, "Unnamed agent")} ·{" "}
-              {string(agent.status, "unknown")} ·{" "}
-              {number(metric(agent).total_tokens).toLocaleString()} tokens ·{" "}
-              {number(metric(agent).tools_finished)} tools
-            </Text>
-          ))}
-        </>
-      ) : null}
-      {tasks.length > 0 ? (
-        <>
-          <Text color={theme.brand} bold>
-            Recent tasks
-          </Text>
-          {tasks.slice(0, 8).map((task) => (
-            <Text key={String(task.task_id)} color={theme.text}>
-              {string(task.title, String(task.task_id).slice(0, 8))} ·{" "}
-              {string(task.status, "unknown")} ·{" "}
-              {number(metric(task).total_tokens).toLocaleString()} tokens
-            </Text>
-          ))}
-        </>
-      ) : null}
-    </Box>
-  );
-}
-
-function number(value: unknown): number {
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
-}
-
-function string(value: unknown, fallback: string): string {
-  return typeof value === "string" && value.length > 0 ? value : fallback;
 }
