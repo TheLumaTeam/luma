@@ -28,6 +28,7 @@ mod safety;
 mod session;
 mod tasks;
 mod tools;
+mod usage;
 mod worker;
 mod workspace;
 

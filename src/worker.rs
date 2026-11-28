@@ -1268,6 +1268,7 @@ impl RuntimeSupervisor {
                                         if !cancelled => { terminal_status = if failure.is_some() { TaskStatus::Failed } else { TaskStatus::Completed }; }
                                     _ => {}
                                 }
+                                self.store.record_usage(&agent.id, task_id, &event)?;
                                 if !matches!(event, AgentEvent::PlanGenerated(_)) {
                                     let _ = self.store.append_event(Some(&agent.id), Some(task_id), "task.agent_event", serde_json::to_value(&event)?);
                                 }

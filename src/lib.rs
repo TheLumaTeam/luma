@@ -28,6 +28,7 @@ pub mod safety;
 pub mod session;
 pub mod tasks;
 pub mod tools;
+pub mod usage;
 pub mod worker;
 pub mod workspace;
 

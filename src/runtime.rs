@@ -16,7 +16,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 const MAX_ACTION_INPUT_BYTES: usize = 8 * 1024;
 const MAX_ACTION_OUTPUT_BYTES: usize = 8 * 1024;
 const MAX_TASK_PLAN_BYTES: usize = 16 * 1024;
@@ -741,7 +741,7 @@ impl RuntimeStore {
         Ok(())
     }
 
-    fn db(&self) -> Result<MutexGuard<'_, Connection>> {
+    pub(crate) fn db(&self) -> Result<MutexGuard<'_, Connection>> {
         self.connection
             .lock()
             .map_err(|_| anyhow!("runtime database lock poisoned"))
@@ -966,6 +966,35 @@ impl RuntimeStore {
                 "BEGIN IMMEDIATE;
                 ALTER TABLE schedules ADD COLUMN recurrence TEXT;
                 PRAGMA user_version = 12;
+                COMMIT;",
+            )?;
+        }
+        if version < 13 {
+            // No foreign key to tasks: deleting one must not erase its spend.
+            // Earlier costs used a guessed rate, so only token counts are copied.
+            db.execute_batch(
+                "BEGIN IMMEDIATE;
+                CREATE TABLE usage_records (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+                    task_id TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
+                    prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL,
+                    total_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL,
+                    cache_write_tokens INTEGER NOT NULL, cost_usd_micros INTEGER,
+                    reported INTEGER NOT NULL, created_at INTEGER NOT NULL
+                );
+                CREATE INDEX usage_records_agent ON usage_records(agent_id, created_at);
+                CREATE INDEX usage_records_task ON usage_records(task_id);
+                INSERT INTO usage_records(agent_id,task_id,provider,model,prompt_tokens,completion_tokens,total_tokens,cache_read_tokens,cache_write_tokens,cost_usd_micros,reported,created_at)
+                SELECT e.agent_id, e.task_id, '', '',
+                    COALESCE(json_extract(e.payload,'$.data.prompt_tokens'),0),
+                    COALESCE(json_extract(e.payload,'$.data.completion_tokens'),0),
+                    COALESCE(json_extract(e.payload,'$.data.total_tokens'),0),
+                    0, 0, NULL, 1, e.created_at
+                FROM events e JOIN agents a ON a.id = e.agent_id
+                WHERE e.event_type='task.agent_event' AND e.task_id IS NOT NULL
+                    AND json_extract(e.payload,'$.type')='Usage';
+                PRAGMA user_version = 13;
                 COMMIT;",
             )?;
         }
