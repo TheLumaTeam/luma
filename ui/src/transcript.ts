@@ -129,6 +129,14 @@ export function mergeSnapshot(
   return merged;
 }
 
+/**
+ * `previous` when `next` says the same. Ink redraws a tall screen by clearing
+ * it, scrollback included, so a background poll must not redraw for nothing.
+ */
+export function keepIfSame<T>(previous: T, next: T): T {
+  return JSON.stringify(previous) === JSON.stringify(next) ? previous : next;
+}
+
 /** The parts of the state a session snapshot replaces with care. */
 export function snapshotUpdate(
   current: Pick<UiState, "messages" | "activeChatId" | "lastPromptTokens" | "cancelPending">,

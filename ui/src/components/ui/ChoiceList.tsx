@@ -22,6 +22,7 @@ export function ChoiceList({
   maxRows = 10,
   keys = true,
   hover = true,
+  wheel = true,
 }: {
   items: Choice[];
   index: number;
@@ -36,6 +37,8 @@ export function ChoiceList({
    * otherwise drag the choice across the rows in between.
    */
   hover?: boolean;
+  /** False when the wheel scrolls something else on the same screen. */
+  wheel?: boolean;
 }) {
   const { stdout } = useStdout();
   const root = useRef<DOMElement>(null);
@@ -83,7 +86,7 @@ export function ChoiceList({
   useTerminalMouse(root, (event, contains) => {
     if (!active) return;
     if (event.action === "wheel") {
-      if (contains(root.current))
+      if (wheel && contains(root.current))
         move(moveIndex(current.current, event.wheelDirection === "down" ? 3 : -3, items.length));
       return;
     }

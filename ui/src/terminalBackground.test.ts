@@ -109,6 +109,11 @@ describe("queryBackground", () => {
     expect(await queryBackground(stdin as never, stdout as never, 200)).toBe(reply);
     expect(stdin.unshifted).toEqual(["abc"]);
   });
+  test("hands back the start of a reply that is still arriving, for Ink to finish", async () => {
+    const { stdin, stdout } = fakeTerminal("a\x1b]11;rgb:1414/15");
+    expect(await queryBackground(stdin as never, stdout as never, 30)).toBeNull();
+    expect(stdin.unshifted).toEqual(["a\x1b]11;rgb:1414/15"]);
+  });
   test("does nothing without a TTY", async () => {
     const { stdin, stdout, written } = fakeTerminal();
     stdin.isTTY = false;

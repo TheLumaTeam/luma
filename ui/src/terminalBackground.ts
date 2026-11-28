@@ -2,7 +2,8 @@
 
 export type Mode = "dark" | "light";
 
-const OSC_REPLY = /\u001B?\]11;rgba?:[0-9a-f/]+(?:\u0007|\u001B\\)?/i;
+/** A whole reply, terminator included. */
+const OSC_REPLY = /\u001B?\]11;rgba?:[0-9a-f/]+(?:\u0007|\u001B\\)/i;
 const QUERY = "\u001B]11;?\u0007";
 
 export function parseOsc11(reply: string): Mode | null {
@@ -72,9 +73,10 @@ export function queryBackground(
       // Let go of the terminal. Ink takes hold of it again when it starts.
       stdin.pause();
       stdin.unref();
-      // Give back anything that was typed while we were listening.
-      const typed = received.replace(OSC_REPLY, "");
-      if (typed && !typed.startsWith("\u001B]")) stdin.unshift(typed);
+      // Give back what was typed while we listened. The start of a reply that
+      // is still arriving goes back too, so that Ink sees it whole.
+      const rest = received.replace(OSC_REPLY, "");
+      if (rest) stdin.unshift(rest);
       resolve(reply);
     };
     const onReadable = () => {
@@ -82,7 +84,7 @@ export function queryBackground(
       while ((chunk = stdin.read()) !== null) received += String(chunk);
       // Wait for the terminator, so that none of the reply is left behind.
       const match = OSC_REPLY.exec(received);
-      if (match && /(?:\u0007|\u001B\\)$/.test(match[0])) finish(match[0]);
+      if (match) finish(match[0]);
     };
     const timer = setTimeout(() => finish(null), timeoutMs);
     stdin.setEncoding("utf8");

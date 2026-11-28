@@ -114,6 +114,10 @@ export function ApprovalPrompt({
           onActivate={choose}
           active={active}
           keys={ready}
+          // A stray mouse must not move a cut change off No.
+          hover={!truncated}
+          // The wheel pages through the change above.
+          wheel={false}
         />
       </Box>
       {choices.some((choice) => choice.id === "yes_auto") ? (

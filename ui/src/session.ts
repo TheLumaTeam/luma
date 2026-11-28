@@ -7,7 +7,7 @@ import { startDesktopServer, stopDesktopServer } from "./server";
 import { LumaClient } from "./client";
 
 import { initialState, type UiState } from "./state";
-import { finishTool, snapshotUpdate, startedTool } from "./transcript";
+import { finishTool, keepIfSame, snapshotUpdate, startedTool } from "./transcript";
 import { sendApproveAndAuto, sendDenyAndStop, stillPending } from "./approval";
 import type { Confirmation } from "./approval";
 
@@ -276,16 +276,16 @@ export function useSession(initialSetup = false) {
                 branch?: string;
                 files?: Array<{ path?: string; kind?: string }>;
               };
-              return {
-                ...current,
-                gitStatus: {
-                  branch: value.branch ?? "HEAD",
-                  files: (value.files ?? []).filter(
-                    (file): file is { path: string; kind?: string } =>
-                      typeof file.path === "string",
-                  ),
-                },
-              };
+              const gitStatus = keepIfSame(current.gitStatus, {
+                branch: value.branch ?? "HEAD",
+                files: (value.files ?? []).filter(
+                  (file): file is { path: string; kind?: string } =>
+                    typeof file.path === "string",
+                ),
+              });
+              return gitStatus === current.gitStatus
+                ? current
+                : { ...current, gitStatus };
             } catch {
               return current;
             }
@@ -445,7 +445,9 @@ export function useSession(initialSetup = false) {
       case "error":
         if (event.data.request_id && gitPolls.current.delete(event.data.request_id)) {
           // Usually just not a repository: the branch is left out.
-          setState((current) => ({ ...current, gitStatus: null }));
+          setState((current) =>
+            current.gitStatus === null ? current : { ...current, gitStatus: null },
+          );
           break;
         }
         addMessage("error", event.data.message);

@@ -10,7 +10,7 @@ import { sessionClient, useSession } from "./session";
 import { Message } from "./components/Message";
 import { Composer } from "./components/Composer";
 import { ToolRun } from "./components/ToolRun";
-import { Viewport } from "./components/Viewport";
+import { Viewport, fillsScreen } from "./components/Viewport";
 import { ApprovalPrompt } from "./components/ApprovalPrompt";
 import { ExitPrompt } from "./components/ExitPrompt";
 import { changeNotShown } from "./approval";
@@ -165,6 +165,14 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     state.modelPicker || commandPaletteOpen || conversationSearchOpen ||
       switcherMode || commandPanel,
   );
+  /** The change an edit approval is asking about, which can be paged. */
+  const reviewedId =
+    (state.confirmation?.name === "write_file" ||
+      state.confirmation?.name === "patch_file") &&
+    !overlayOpen &&
+    !exitConfirmation
+      ? state.messages.findLast((message) => message.role === "preview")?.id
+      : undefined;
   /** Closes whatever list or panel is open, before opening another. */
   const closeLists = () => {
     closeModelPicker();
@@ -340,6 +348,8 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
         }));
       return;
     }
+    // While approving, these keys page through the change instead.
+    if (state.confirmation && (key.pageUp || key.pageDown)) return;
     if ((key.ctrl || key.meta) && key.upArrow) {
       for (
         let index = Math.min(
@@ -422,9 +432,12 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     if (event.action !== "press" || event.button !== 0) return;
   });
 
-  // What is being approved must be readable in full. A full screen cuts off
-  // what does not fit and has no scrollback, so it waits for the answer.
-  const fillScreen = fullScreen && !state.confirmation;
+  const fillScreen = fillsScreen({
+    fullScreen,
+    confirmation: state.confirmation,
+    question: state.question,
+    overlayOpen,
+  });
   useTerminalFullscreen(fillScreen);
 
   async function attachFile(pathInput: string) {
@@ -597,6 +610,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                   key={message.id}
                   message={message}
                   streaming={isStreamingMessage}
+                  reviewing={message.id === reviewedId}
                 />
               );
             })}

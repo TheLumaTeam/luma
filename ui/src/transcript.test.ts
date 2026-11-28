@@ -4,6 +4,7 @@ import type { SessionMessage } from "./protocol";
 import type { Message, ToolInfo } from "./state";
 import {
   finishTool,
+  keepIfSame,
   mergeSnapshot,
   runSummary,
   snapshotUpdate,
@@ -200,4 +201,11 @@ describe("snapshotUpdate", () => {
     expect(snapshotUpdate(current, view("chat-1", true)).status).toBe("thinking");
     expect(snapshotUpdate(current, view("chat-1", false)).status).toBe("idle");
   });
+});
+
+test("an unchanged background result keeps the same object, so nothing redraws", () => {
+  const before = { branch: "main", files: [{ path: "a", kind: "modified" }] };
+  expect(keepIfSame(before, { branch: "main", files: [{ path: "a", kind: "modified" }] })).toBe(before);
+  expect(keepIfSame(before, { branch: "main", files: [] })).not.toBe(before);
+  expect(keepIfSame(null, null)).toBeNull();
 });

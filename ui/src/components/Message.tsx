@@ -4,6 +4,7 @@ import { memo } from "react";
 import type { Message as MessageType } from "../state";
 import { theme } from "../theme";
 import { Markdown } from "./Markdown";
+import { ReviewedDiff } from "./ReviewedDiff";
 import { ToolRun } from "./ToolRun";
 import { DiffBlock } from "./ui/DiffBlock";
 import { parseDiff } from "./ui/diff";
@@ -12,10 +13,12 @@ import { safeText } from "./ui/layout";
 type Props = {
   message: MessageType;
   streaming?: boolean;
+  /** This is the change an approval is asking about. */
+  reviewing?: boolean;
 };
 
 /** The path and diff of a proposed change. */
-function Preview({ content }: { content: string }) {
+function Preview({ content, reviewing }: { content: string; reviewing: boolean }) {
   const { stdout } = useStdout();
   const split = content.indexOf("\n");
   const path = safeText(split < 0 ? content : content.slice(0, split));
@@ -33,13 +36,21 @@ function Preview({ content }: { content: string }) {
           </Text>
         )}
       </Text>
-      <DiffBlock diff={diff} columns={stdout.columns || 80} />
+      {reviewing ? (
+        <ReviewedDiff diff={diff} />
+      ) : (
+        <DiffBlock diff={diff} columns={stdout.columns || 80} />
+      )}
     </Box>
   );
 }
 
 /** One entry of the transcript. Nothing names the speaker: weight and brightness do. */
-export const Message = memo(function Message({ message, streaming = false }: Props) {
+export const Message = memo(function Message({
+  message,
+  streaming = false,
+  reviewing = false,
+}: Props) {
   switch (message.role) {
     case "user":
       return (
@@ -57,7 +68,7 @@ export const Message = memo(function Message({ message, streaming = false }: Pro
       );
 
     case "preview":
-      return <Preview content={message.content} />;
+      return <Preview content={message.content} reviewing={reviewing} />;
 
     case "tool":
       return <ToolRun tools={[message]} expanded={false} onToggle={() => {}} active={false} />;
