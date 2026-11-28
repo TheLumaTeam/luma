@@ -3,9 +3,11 @@ import { useMotionFrame } from "./useMotionFrame";
 
 export function pulseColorAtFrame(
   frame: number,
-  base: string,
+  base: string | undefined,
   bright: string,
-): string {
+): string | undefined {
+  // NO_COLOR: nothing to pulse.
+  if (base === undefined) return undefined;
   // Smoothly breathe between the two terminal colors over ~1.25 seconds.
   const wave = (1 - Math.cos(((frame % 76) / 76) * Math.PI * 2)) / 2;
   const from = base
@@ -27,9 +29,9 @@ export function pulseColorAtFrame(
 /** A subtle two-tone pulse for active status text. */
 export function usePulseColor(
   active: boolean,
-  base: string,
+  base: string | undefined,
   bright: string,
-): string {
+): string | undefined {
   const { stdout } = useStdout();
   const enabled =
     active &&

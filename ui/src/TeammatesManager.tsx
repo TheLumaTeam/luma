@@ -16,11 +16,10 @@ import type {
 } from "./protocol";
 import { Markdown } from "./components/Markdown";
 import { QuestionPrompt, useQuestionChoices } from "./components/QuestionPrompt";
-import { theme, themeLabel } from "./theme";
+import { theme } from "./theme";
 import { useMotionFrame } from "./hooks/useMotionFrame";
 import { useTerminalMouse } from "./hooks/useTerminalMouse";
 import { useTerminalFullscreen } from "./hooks/useTerminalFullscreen";
-import { useTerminalTheme } from "./hooks/useTerminalTheme";
 import { isTerminalControlInput } from "./hooks/isTerminalControlInput";
 
 type RequestEvent = Extract<ServerEvent, { data: { request_id: string } }>;
@@ -170,7 +169,6 @@ export function TeammatesManager({
     chatEnd,
   );
   const wideLayout = (stdout.columns || 80) >= 92;
-  const selectedTheme = useTerminalTheme(!busy && !editing && !confirmDelete);
   useTerminalFullscreen(fullScreen);
 
   useTerminalMouse(rootElement, (event, contains) => {
@@ -1517,7 +1515,7 @@ export function TeammatesManager({
         <Box marginTop={1}>
           <Text color={theme.chrome}>
             ↑/↓ select · N new · C chat · E settings · P pause/resume · D delete
-            · Q back · Ctrl+T theme ({themeLabel(selectedTheme)})
+            · Q back
           </Text>
         </Box>
       ) : null}
@@ -1589,8 +1587,7 @@ export function TeammatesManager({
           ) : null}
           {!fullScreen ? (
             <Text color={theme.chrome}>
-              1–4 edit · G global context · 5 internet · Ctrl+T theme (
-              {themeLabel(selectedTheme)}) · Esc back
+              1–4 edit · G global context · 5 internet · Esc back
             </Text>
           ) : null}
         </Box>
@@ -1706,8 +1703,7 @@ export function TeammatesManager({
                 ? "Enter answer · Esc back"
                 : "Enter send · Shift+Enter newline · Esc back"}
               {activeTaskId ? " · Ctrl+C cancel task" : ""} · Shift+drag select
-              · Cmd+C / Ctrl+Shift+C copy · Ctrl+T theme (
-              {themeLabel(selectedTheme)})
+              · Cmd+C / Ctrl+Shift+C copy
             </Text>
           ) : null}
         </Box>
@@ -1734,7 +1730,7 @@ export function TeammatesManager({
               : view === "settings"
                 ? "1–4 edit · G global context · 5 internet · Esc back"
                 : "Enter send · scroll history · Esc back"}{" "}
-            · Ctrl+T theme ({themeLabel(selectedTheme)}) · Ctrl+F exit
+            · Ctrl+F exit
             fullscreen
           </Text>
         </>

@@ -1,103 +1,86 @@
 import type { TextProps } from "ink";
 
+import type { Mode } from "./terminalBackground";
+
 type Color = NonNullable<TextProps["color"]>;
 
-export const theme = {
-  // Quiet terminal palette: neutral chrome, readable content, one cool accent.
-  background: "#111214",
-  surface: "#191a1d",
-  surfaceRaised: "#222429",
-  border: "#303238",
-  text: "#e7e8ea",
-  secondary: "#b9bbc1",
-  brand: "#9aabc4",
-  user: "#d4d5d8",
-  tool: "#9da1aa",
-  plan: "#9aabc4",
+export type Token =
+  | "hi"
+  | "tx"
+  | "dim"
+  | "faint"
+  | "acc"
+  | "sel"
+  | "add"
+  | "addbg"
+  | "rem"
+  | "rembg"
+  | "ctxbg";
 
-  muted: "#92959d",
-  chrome: "#696d76",
-  codeBackground: "#1c1e22",
-
-  assistant: "#e7e8ea",
-
-  // State
-  success: "#8ebc9a",
-  error: "#d88989",
-  warning: "#d6b77c",
-
-  // Compatibility
-  danger: "#d88989",
-  accent: "#9aabc4",
-} satisfies Record<string, Color | undefined>;
-
-export type ThemeName = "graphite" | "ocean" | "moss";
-
-type ThemePalette = Record<keyof typeof theme, Color | undefined>;
-
-const palettes: Record<ThemeName, ThemePalette> = {
-  graphite: { ...theme },
-  ocean: {
-    background: "#101820",
-    surface: "#17232d",
-    surfaceRaised: "#20313d",
-    border: "#304653",
-    text: "#e3edf2",
-    secondary: "#b7cbd5",
-    brand: "#83b7cf",
-    user: "#d2e1e8",
-    tool: "#91aab7",
-    plan: "#83b7cf",
-    muted: "#8ba3af",
-    chrome: "#607985",
-    codeBackground: "#192832",
-    assistant: "#e3edf2",
-    success: "#8ebfae",
-    error: "#d98e91",
-    warning: "#d6b77c",
-    danger: "#d98e91",
-    accent: "#83b7cf",
+const palettes: Record<Mode, Record<Token, Color>> = {
+  dark: {
+    hi: "#f4f5f7",
+    tx: "#d3d5da",
+    dim: "#9ba0aa",
+    faint: "#6b707b",
+    acc: "#9db1ff",
+    sel: "#2a2f45",
+    add: "#a3dbad",
+    addbg: "#17321f",
+    rem: "#f0a29c",
+    rembg: "#3d1e1e",
+    ctxbg: "#202226",
   },
-  moss: {
-    background: "#151914",
-    surface: "#1d241d",
-    surfaceRaised: "#283128",
-    border: "#3b493a",
-    text: "#e6e9df",
-    secondary: "#c1c9b7",
-    brand: "#a9bd91",
-    user: "#d8decf",
-    tool: "#a5ae9b",
-    plan: "#a9bd91",
-    muted: "#98a18d",
-    chrome: "#6e7967",
-    codeBackground: "#20281f",
-    assistant: "#e6e9df",
-    success: "#9cbd8d",
-    error: "#d58f86",
-    warning: "#d0b77e",
-    danger: "#d58f86",
-    accent: "#a9bd91",
+  light: {
+    hi: "#0d0e11",
+    tx: "#2b2e35",
+    dim: "#5a5f6a",
+    faint: "#767b86",
+    acc: "#2f4fc4",
+    sel: "#dfe4fb",
+    add: "#14602a",
+    addbg: "#dcf2e0",
+    rem: "#9c2620",
+    rembg: "#fbe0de",
+    ctxbg: "#eef0f3",
   },
 };
 
-let activeTheme: ThemeName = "graphite";
+/** Old names, kept until every screen has moved to the tokens above. */
+const aliases = {
+  background: undefined,
+  surface: "ctxbg",
+  surfaceRaised: "sel",
+  border: "faint",
+  text: "tx",
+  secondary: "dim",
+  brand: "acc",
+  user: "hi",
+  tool: "dim",
+  plan: "acc",
+  muted: "dim",
+  chrome: "faint",
+  codeBackground: "ctxbg",
+  assistant: "tx",
+  success: "add",
+  error: "rem",
+  warning: "acc",
+  danger: "rem",
+  accent: "acc",
+} satisfies Record<string, Token | undefined>;
 
-export function getThemeName(): ThemeName {
-  return activeTheme;
+export const theme = {} as Record<Token | keyof typeof aliases, Color | undefined>;
+
+/** Fills `theme` in place. With `noColor`, markers and signs carry the meaning. */
+export function setMode(mode: Mode, noColor = false): void {
+  const palette = palettes[mode];
+  for (const token of Object.keys(palette) as Token[])
+    theme[token] = noColor ? undefined : palette[token];
+  for (const [name, token] of Object.entries(aliases))
+    theme[name as keyof typeof aliases] = token ? theme[token] : undefined;
 }
 
-export function cycleTheme(): ThemeName {
-  const names = Object.keys(palettes) as ThemeName[];
-  activeTheme =
-    names[(names.indexOf(activeTheme) + 1) % names.length] ?? "graphite";
-  Object.assign(theme, palettes[activeTheme]);
-  return activeTheme;
-}
-
-export function themeLabel(name: ThemeName): string {
-  return name[0]!.toUpperCase() + name.slice(1);
-}
+setMode("dark");
 
 export const glyphs = {
   logo: "◆",

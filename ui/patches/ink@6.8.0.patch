@@ -1,5 +1,47 @@
+diff --git a/build/input-parser.js b/build/input-parser.js
+index 6b5e1ad3b684b93f83a9655a8c6cc2dadcaa93db..e0018b94bef8cee04a9af981f84e067042e62419 100644
+--- a/build/input-parser.js
++++ b/build/input-parser.js
+@@ -47,6 +47,26 @@ const parseSs3Sequence = (input, startIndex, prefixLength) => {
+         nextIndex,
+     };
+ };
++// A terminal's reply to a background colour query (OSC 11) must arrive as one
++// event. Split at ESC ] it would reach text fields as ordinary typing.
++const backgroundReply = '\u001B]11;';
++const parseBackgroundReply = (input, startIndex) => {
++    for (let index = startIndex + backgroundReply.length; index < input.length; index++) {
++        if (input[index] === '\u0007') {
++            return { sequence: input.slice(startIndex, index + 1), nextIndex: index + 1 };
++        }
++        if (input[index] === escape) {
++            if (index + 1 === input.length) {
++                return 'pending';
++            }
++            if (input[index + 1] !== '\\') {
++                return undefined;
++            }
++            return { sequence: input.slice(startIndex, index + 2), nextIndex: index + 2 };
++        }
++    }
++    return 'pending';
++};
+ const parseControlSequence = (input, startIndex, prefixLength) => {
+     const sequenceType = input[startIndex + prefixLength];
+     if (sequenceType === undefined) {
+@@ -91,7 +111,9 @@ const parseKeypresses = (input) => {
+         if (escapeIndex === input.length - 1) {
+             return pendingFrom(escapeIndex);
+         }
+-        const parsedSequence = parseControlSequence(input, escapeIndex, 1);
++        const parsedSequence = input.startsWith(backgroundReply, escapeIndex)
++            ? parseBackgroundReply(input, escapeIndex)
++            : parseControlSequence(input, escapeIndex, 1);
+         if (parsedSequence === 'pending') {
+             return pendingFrom(escapeIndex);
+         }
 diff --git a/build/log-update.js b/build/log-update.js
-index 73e297d0185fa4861c33eaa11761d1418588f0c9..0acef9eb6def98c22e57c5d7b9ca10b50ba84d58 100644
+index 73e297d0185fa4861c33eaa11761d1418588f0c9..933d56c33e9a27e7af647496edefe7e7c7b23463 100644
 --- a/build/log-update.js
 +++ b/build/log-update.js
 @@ -161,7 +161,12 @@ const createIncremental = (stream, { showCursor = false } = {}) => {

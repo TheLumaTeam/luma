@@ -17,10 +17,9 @@ import { ConversationSearch } from "./components/ConversationSearch";
 import { WorkspaceSwitcher } from "./components/WorkspaceSwitcher";
 import { TeammatesManager } from "./TeammatesManager";
 import { marked } from "marked";
-import { theme, themeLabel } from "./theme";
+import { theme } from "./theme";
 import { useTerminalMouse } from "./hooks/useTerminalMouse";
 import { useTerminalFullscreen } from "./hooks/useTerminalFullscreen";
-import { useTerminalTheme } from "./hooks/useTerminalTheme";
 import { isTerminalControlInput } from "./hooks/isTerminalControlInput";
 import {
   formatChatPrompt,
@@ -105,14 +104,6 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
   const exitConfirmAction = useRef<DOMElement>(null);
   const exitCancelAction = useRef<DOMElement>(null);
   const { stdout } = useStdout();
-  const selectedTheme = useTerminalTheme(
-    !state.modelPicker &&
-      !commandPaletteOpen &&
-      !commandPanel &&
-      !state.question &&
-      !state.confirmation &&
-      !attachmentMode,
-  );
   const recentMessages = state.messages;
   const availableCommands = [
     ...state.commands,
@@ -931,8 +922,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
             </Text>
           ) : null}
           <Text color={theme.chrome}>
-            Shift+drag select text · Cmd+C (macOS) / Ctrl+Shift+C (Linux) copy ·
-            Ctrl+T theme ({themeLabel(selectedTheme)})
+            Shift+drag select text · Cmd+C (macOS) / Ctrl+Shift+C (Linux) copy
           </Text>
         </>
       )}
