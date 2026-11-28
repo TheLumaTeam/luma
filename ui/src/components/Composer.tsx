@@ -418,7 +418,7 @@ export function Composer({
         </Box>
       ) : question ? (
         <Box marginTop={1}>
-          <KeyHints hints={["↑↓ move", "enter answer", "or type your own", "esc cancel"]} />
+          <KeyHints hints={["enter answer", "esc cancel", "↑↓ move", "or type your own"]} />
         </Box>
       ) : attachmentMode ? (
         <Box marginTop={1}>

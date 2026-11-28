@@ -46,58 +46,13 @@ const palettes: Record<Mode, Record<Token, Color>> = {
   },
 };
 
-/** Old names, kept until every screen has moved to the tokens above. */
-const aliases = {
-  background: undefined,
-  surface: "ctxbg",
-  surfaceRaised: "sel",
-  border: "faint",
-  text: "tx",
-  secondary: "dim",
-  brand: "acc",
-  user: "hi",
-  tool: "dim",
-  plan: "acc",
-  muted: "dim",
-  chrome: "faint",
-  codeBackground: "ctxbg",
-  assistant: "tx",
-  success: "add",
-  error: "rem",
-  warning: "acc",
-  danger: "rem",
-  accent: "acc",
-} satisfies Record<string, Token | undefined>;
-
-export const theme = {} as Record<Token | keyof typeof aliases, Color | undefined>;
+export const theme = {} as Record<Token, Color | undefined>;
 
 /** Fills `theme` in place. With `noColor`, markers and signs carry the meaning. */
 export function setMode(mode: Mode, noColor = false): void {
   const palette = palettes[mode];
   for (const token of Object.keys(palette) as Token[])
     theme[token] = noColor ? undefined : palette[token];
-  for (const [name, token] of Object.entries(aliases))
-    theme[name as keyof typeof aliases] = token ? theme[token] : undefined;
 }
 
 setMode("dark");
-
-export const glyphs = {
-  logo: "◆",
-
-  user: "›",
-  assistant: "●",
-
-  tool: "↳",
-  plan: "◆",
-
-  success: "✓",
-  error: "✗",
-  running: "·",
-
-  arrow: "→",
-  bullet: "•",
-  divider: "─",
-
-  input: "›",
-} as const;

@@ -52,3 +52,7 @@ Slash commands autocomplete; press `Tab` to complete one. Open the model picker
 with `/model` or `Ctrl+G`, navigate with the arrow keys, and press `Esc` to
 close it. Toggle the alternate full-screen terminal with `Ctrl+F` or
 `/fullscreen`.
+
+Lists and actions also work with the mouse; hold `Shift` while dragging to
+select text. Set `LUMA_THEME=dark` or `LUMA_THEME=light` if the terminal UI
+guesses your background wrongly.

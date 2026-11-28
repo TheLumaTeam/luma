@@ -1,4 +1,4 @@
-import { Box, Text } from "ink";
+import { Box, Text, useStdout } from "ink";
 
 import type { AgentRecord } from "../../protocol";
 import { theme } from "../../theme";
@@ -6,7 +6,7 @@ import { ActionRow } from "../ui/ActionRow";
 import { ChoiceList } from "../ui/ChoiceList";
 import { clampIndex } from "../ui/choices";
 import { KeyHints } from "../ui/KeyHints";
-import { safeText } from "../ui/layout";
+import { isNarrow, safeText } from "../ui/layout";
 import type { SettingId } from "./model";
 
 const onOff = (value: boolean) => (value ? "on" : "off");
@@ -44,6 +44,8 @@ export function TeammateSettings({
   onSave: () => void;
   onCancel: () => void;
 }) {
+  const { stdout } = useStdout();
+  const narrow = isNarrow(stdout.columns || 80);
   const rows = settingRows(agent);
   if (editing) {
     return (
@@ -70,11 +72,16 @@ export function TeammateSettings({
   return (
     <Box flexDirection="column">
       <ChoiceList
-        items={rows.map((row) => ({
-          id: row.id,
-          label: `${row.key}  ${row.name}`,
-          note: safeText(row.value).replace(/\s+/g, " "),
-        }))}
+        items={rows.map((row) => {
+          const value = safeText(row.value).replace(/\s+/g, " ");
+          // A switch's state outlasts the note column on a narrow screen.
+          const state = narrow && (row.id === "network" || row.id === "global");
+          return {
+            id: row.id,
+            label: `${row.key}  ${row.name}`,
+            ...(state ? { right: value } : { note: value }),
+          };
+        })}
         index={index}
         onIndexChange={onIndexChange}
         onActivate={(id) => onChoose(id as SettingId)}

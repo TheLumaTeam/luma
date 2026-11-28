@@ -147,5 +147,4 @@ test("NO_COLOR leaves every colour unset", () => {
   expect(Object.values(theme).every((value) => value === undefined)).toBe(true);
   setMode("dark");
   expect(theme.addbg).toBe("#17321f");
-  expect(theme.brand).toBe(theme.acc);
 });
