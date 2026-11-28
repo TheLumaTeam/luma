@@ -38,7 +38,7 @@ import ErrorNotice from "./components/ErrorNotice";
 import "./components/ModelMenu.css";
 import "./components/NewTeammate.css";
 import SuggestionMenu from "./components/SuggestionMenu";
-import { LEAD_CHECK_IN_SCHEDULE_ID, mainConversationId, SILENT_REPLY } from "../../shared/protocol";
+import { formatUsageCost, LEAD_CHECK_IN_SCHEDULE_ID, mainConversationId, SILENT_REPLY } from "../../shared/protocol";
 import { ApprovalCard } from "./components/ApprovalCard";
 import { BrowserPanel } from "./components/BrowserPanel";
 import { GroupChat } from "./components/GroupChat";
@@ -54,7 +54,7 @@ import { relativeTime } from "./utils/relativeTime";
 import { describeError } from "./utils/describeError";
 import { summarizeActivity } from "./utils/summarizeActivity";
 import { describeSchedule } from "./utils/describeSchedule";
-import type { AgentConfiguration, AgentRecord, ApprovalRecord, CommandDescriptor, MemoryEntry, MemoryScope, ScheduleRecord, EventTriggerRecord, TaskRecord, TaskActionRecord, RuntimeEvent } from "../../shared/protocol";
+import type { AgentConfiguration, AgentRecord, ApprovalRecord, CommandDescriptor, MemoryEntry, MemoryScope, ScheduleRecord, EventTriggerRecord, TaskRecord, TaskActionRecord, RuntimeEvent, UsageSummary } from "../../shared/protocol";
 import { formatChatPrompt, type ChatAttachment } from "../../shared/attachments";
 import { MascotCustomizer } from "./components/MascotCustomizer";
 import { getProfileDisplayName, useProfileStore } from "./stores/profileStore";
@@ -3662,11 +3662,21 @@ function CodeInspector({ workspacePath, onOpenFile }: {
   );
 }
 
+function taskUsageLabel(summary: UsageSummary | null, taskId: string): string {
+  const totals = summary?.tasks.find((entry) => entry.task_id === taskId)?.totals;
+  if (!totals) return "";
+  // Without a price, tokens say more than "cost unknown".
+  return totals.cost_usd_micros > 0 || totals.unpriced_calls === 0
+    ? ` · ${formatUsageCost(totals)}`
+    : ` · ${totals.total_tokens.toLocaleString()} tokens`;
+}
+
 function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWithEnter, onSendWithEnterChange, autoScrollToLatest, onAutoScrollToLatestChange, showToolActivity, onShowToolActivityChange, onOpenSettings, titlebarStatus, onTitlebarStatusSettled }: { onSidebarChange: (sidebar: React.ReactNode) => void; onOpenFile: (path: string) => void; onHandoffToCode: (prompt: string) => void; sendWithEnter: boolean; onSendWithEnterChange: (value: boolean) => void; autoScrollToLatest: boolean; onAutoScrollToLatestChange: (value: boolean) => void; showToolActivity: boolean; onShowToolActivityChange: (value: boolean) => void; onOpenSettings: () => void; titlebarStatus: TitlebarStatus | null; onTitlebarStatusSettled: () => void }) {
   const [selectedGroupId, setSelectedGroupId] = useState("");
   const [agents, setAgents] = useState<AgentRecord[]>([]);
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const [runtimeEvents, setRuntimeEvents] = useState<RuntimeEvent[]>([]);
+  const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null);
   const [runtimeEventsLoadedAgentId, setRuntimeEventsLoadedAgentId] = useState<string | null>(null);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const [schedules, setSchedules] = useState<ScheduleRecord[]>([]);
@@ -4283,6 +4293,10 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
           setRuntimeEvents(events);
           setRuntimeEventsLoadedAgentId(selectedAgentId);
         }
+        // A core without usage tracking rejects this; the panel then omits it.
+        const summary = await window.luma.getUsageSummary(selectedAgentId).catch((): null => null);
+        if (disposed) return;
+        setUsageSummary(summary);
       } catch (reason) {
         if (!disposed) setError(reason instanceof Error ? reason.message : String(reason));
       } finally {
@@ -4291,6 +4305,7 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
       }
     };
     setRuntimeEvents([]);
+    setUsageSummary(null);
     void load();
     loadEventsRef.current = () => void load();
     const timer = window.setInterval(load, 15_000);
@@ -4799,7 +4814,7 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
               <h3>Done</h3>
               {inspectorCompletedTasks.length === 0 ? <p className="luma-inspector-empty">Completed work will appear here.</p> : inspectorCompletedTasks.map((task) => <button key={task.id} type="button" className={`luma-inspector-task ${selectedTaskId === task.conversation_id ? "is-selected" : ""}`} onClick={() => { setSelectedTaskId(task.conversation_id); setActiveTab("chat"); }}>
                 <span className="luma-inspector-task-avatar"><MascotAvatar seed={selectedAgent?.name ?? "Teammate"} mascot={selectedAgent?.configuration.mascot} size={25} /></span>
-                <span className="min-w-0 flex-1"><span className="luma-inspector-task-title">{task.title || task.request}</span><span className="luma-inspector-task-subtitle"><i className="luma-task-mark" data-status={task.status} aria-hidden="true" />{statusLabel(task.status)} · {relativeTime(task.updated_at)}</span></span>
+                <span className="min-w-0 flex-1"><span className="luma-inspector-task-title">{task.title || task.request}</span><span className="luma-inspector-task-subtitle"><i className="luma-task-mark" data-status={task.status} aria-hidden="true" />{statusLabel(task.status)} · {relativeTime(task.updated_at)}{taskUsageLabel(usageSummary, task.id)}</span></span>
               </button>)}
             </section>
           </div> : inspectorTab === "insights" ? <div id="teammate-inspector-panel" role="tabpanel" aria-labelledby={`teammate-inspector-tab-${inspectorTab}`} tabIndex={0} className="luma-teammate-inspector-body">
@@ -4808,10 +4823,9 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
               const completed = terminal.filter((task) => task.status === "completed").length;
               const failed = terminal.filter((task) => task.status === "failed").length;
               const interrupted = terminal.filter((task) => task.status === "interrupted").length;
-              const toolEvents = runtimeEvents.filter((event) => event.event_type === "task.agent_event").map((event) => event.payload as { type?: string; data?: { failed?: boolean; duration_ms?: number; prompt_tokens?: number; completion_tokens?: number } });
+              const toolEvents = runtimeEvents.filter((event) => event.event_type === "task.agent_event").map((event) => event.payload as { type?: string; data?: { failed?: boolean; duration_ms?: number } });
               const toolFinished = toolEvents.filter((event) => event.type === "ToolFinished");
               const toolFailures = toolFinished.filter((event) => event.data?.failed).length;
-              const usage = toolEvents.filter((event) => event.type === "Usage").reduce((total, event) => total + (event.data?.prompt_tokens ?? 0) + (event.data?.completion_tokens ?? 0), 0);
               const completionRate = terminal.length ? Math.round((completed / terminal.length) * 100) : null;
               const toolSuccessRate = toolFinished.length ? Math.round(((toolFinished.length - toolFailures) / toolFinished.length) * 100) : null;
               return <section><h3>Agent evaluation</h3><p className="mb-1 text-[11.5px] leading-5 text-[var(--luma-text-muted)]">A scorecard from persisted task outcomes and tool events. It measures operational reliability, not the quality of generated answers.</p><p className="mb-3 text-[11.5px] text-[var(--luma-text-muted)]">Model · {selectedAgent?.configuration.provider ?? "Global provider"} / {selectedAgent?.configuration.model ?? "Global model"}</p>
@@ -4820,8 +4834,10 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
                   <div className="luma-inspector-task is-stacked"><span className="luma-inspector-task-subtitle">Tool success</span><strong className="text-lg">{toolSuccessRate === null ? "—" : `${toolSuccessRate}%`}</strong><span className="luma-inspector-task-subtitle">{toolFinished.length - toolFailures} of {toolFinished.length} calls</span></div>
                   <div className="luma-inspector-task is-stacked"><span className="luma-inspector-task-subtitle">Failed tasks</span><strong className="text-lg">{failed}</strong></div>
                   <div className="luma-inspector-task is-stacked"><span className="luma-inspector-task-subtitle">Interrupted tasks</span><strong className="text-lg">{interrupted}</strong></div>
-                  <div className="luma-inspector-task col-span-2"><span className="luma-inspector-task-subtitle">Recorded token usage</span><strong>{usage.toLocaleString()}</strong></div>
+                  {usageSummary && ([["Used today", usageSummary.today], ["Used in total", usageSummary.all_time]] as const).map(([label, totals]) => <div key={label} className="luma-inspector-task is-stacked"><span className="luma-inspector-task-subtitle">{label}</span><strong className="text-lg">{formatUsageCost(totals)}</strong><span className="luma-inspector-task-subtitle">{totals.total_tokens.toLocaleString()} tokens · {totals.calls.toLocaleString()} calls</span></div>)}
                 </div>
+                {usageSummary && usageSummary.all_time.unpriced_calls > 0 && <p className="mt-3 text-[11.5px] leading-5 text-[var(--luma-text-muted)]">{usageSummary.all_time.unpriced_calls.toLocaleString()} calls have no known cost. Add [[pricing]] entries to config.toml to price new calls.</p>}
+                {usageSummary && usageSummary.all_time.unreported_calls > 0 && <p className="mt-3 text-[11.5px] leading-5 text-[var(--luma-text-muted)]">The provider sent no token counts for {usageSummary.all_time.unreported_calls.toLocaleString()} calls, so these totals are too low.</p>}
                 <p className="mt-3 text-[11.5px] leading-5 text-[var(--luma-text-muted)]">Based on {agentTasks.length} saved tasks and {runtimeEvents.length} retained runtime events. Old events may fall outside the retention window.</p>
               </section>;
             })()}

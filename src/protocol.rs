@@ -418,6 +418,10 @@ pub enum ClientMessage {
     RuntimeCapabilities {
         request_id: String,
     },
+    UsageSummary {
+        request_id: String,
+        agent_id: String,
+    },
 }
 
 impl ClientMessage {
@@ -501,6 +505,7 @@ impl ClientMessage {
             | Self::EventTriggerDelete { request_id, .. }
             | Self::EventTriggerSetEnabled { request_id, .. }
             | Self::EventsSince { request_id, .. }
+            | Self::UsageSummary { request_id, .. }
             | Self::RuntimeCapabilities { request_id } => Some(request_id),
             Self::GetCommands { request_id } => Some(request_id),
             Self::RunCommand { request_id, .. } => Some(request_id),
@@ -604,6 +609,7 @@ impl ClientMessage {
             | Self::EventTriggerDelete { .. }
             | Self::EventTriggerSetEnabled { .. }
             | Self::EventsSince { .. }
+            | Self::UsageSummary { .. }
             | Self::RuntimeCapabilities { .. }
             | Self::RuntimeSubscribe { .. }
             | Self::AgentPresenceList { .. }
@@ -870,6 +876,11 @@ pub enum ServerEvent {
         request_id: String,
         features: Vec<String>,
         storage_schema: u32,
+    },
+    UsageSummary {
+        request_id: String,
+        agent_id: String,
+        summary: crate::usage::UsageSummary,
     },
     RuntimeNotice {
         event: crate::runtime::RuntimeEvent,

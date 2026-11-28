@@ -192,6 +192,26 @@ export type PermissionProfile = {
   allow_network: boolean;
 };
 
+/** Summed model usage. The cost is a lower bound while unpriced_calls > 0. */
+export type UsageTotals = {
+  calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cost_usd_micros: number;
+  unpriced_calls: number;
+  unreported_calls: number;
+};
+
+export type UsageSummary = {
+  /** Since local midnight. */
+  today: UsageTotals;
+  all_time: UsageTotals;
+  tasks: Array<{ task_id: string; totals: UsageTotals }>;
+};
+
 export type AgentConfiguration = {
   system_prompt: string;
   specialization: string | null;
@@ -423,7 +443,8 @@ export type ClientMessage =
   | { type: "event_trigger_delete"; data: { request_id: string; id: string } }
   | { type: "event_trigger_set_enabled"; data: { request_id: string; id: string; enabled: boolean } }
   | { type: "events_since"; data: { request_id: string; sequence: number; limit: number | null; agent_id?: string | null } }
-  | { type: "runtime_capabilities"; data: { request_id: string } };
+  | { type: "runtime_capabilities"; data: { request_id: string } }
+  | { type: "usage_summary"; data: { request_id: string; agent_id: string } };
 
 export type AgentEvent =
   | { type: "Status"; data: { state: "idle" | "thinking" | "doing" | "talking" | "waiting" | "error" } }
@@ -499,6 +520,7 @@ export type ServerEvent =
   | { type: "runtime_update"; data: { events: RuntimeEvent[] } }
   | { type: "runtime_events"; data: { request_id: string; events: RuntimeEvent[] } }
   | { type: "runtime_capabilities"; data: { request_id: string; features: string[]; storage_schema: number } }
+  | { type: "usage_summary"; data: { request_id: string; agent_id: string; summary: UsageSummary } }
   | { type: "runtime_notice"; data: { event: RuntimeEvent } };
 
 export type CommandDescriptor = {
@@ -770,6 +792,18 @@ function isApprovalRecord(value: unknown): value is ApprovalRecord {
 }
 
 /** Parse and validate the complete JSONL event payload before either client handles it. */
+function isUsageTotals(value: unknown): value is UsageTotals {
+  return isRecord(value)
+    && ["calls", "prompt_tokens", "completion_tokens", "total_tokens", "cache_read_tokens", "cache_write_tokens", "cost_usd_micros", "unpriced_calls", "unreported_calls"]
+      .every((key) => isNumber(value[key]));
+}
+
+function isUsageSummary(value: unknown): value is UsageSummary {
+  return isRecord(value) && isUsageTotals(value.today) && isUsageTotals(value.all_time)
+    && Array.isArray(value.tasks)
+    && value.tasks.every((task) => isRecord(task) && isString(task.task_id) && isUsageTotals(task.totals));
+}
+
 export function parseServerEvent(line: string): ServerEvent {
   const value: unknown = JSON.parse(line);
   if (!isRecord(value) || !isString(value.type) || !isRecord(value.data)) {
@@ -839,6 +873,7 @@ export function parseServerEvent(line: string): ServerEvent {
     case "runtime_subscribed": valid = isString(data.request_id); break;
     case "runtime_update": valid = Array.isArray(data.events) && data.events.every(isRuntimeEvent); break;
     case "runtime_events": valid = isString(data.request_id) && Array.isArray(data.events) && data.events.every(isRuntimeEvent); break;
+    case "usage_summary": valid = isString(data.request_id) && isString(data.agent_id) && isUsageSummary(data.summary); break;
     case "runtime_capabilities": valid = isString(data.request_id) && Array.isArray(data.features) && data.features.every(isString) && isNumber(data.storage_schema); break;
     case "runtime_notice": valid = isRuntimeEvent(data.event); break;
     default: throw new Error(`Core sent an unsupported protocol event: ${value.type}.`);
@@ -853,4 +888,13 @@ export function assertProtocolVersion(version: number): void {
       `Core protocol mismatch: client supports v${PROTOCOL_VERSION}, core uses v${version}. Update Luma's core and clients together.`,
     );
   }
+}
+
+/** "$0.42", "at least $0.42", or why there is no figure. */
+export function formatUsageCost(totals: UsageTotals): string {
+  if (totals.calls === 0) return "$0.00";
+  const amount = totals.cost_usd_micros / 1_000_000;
+  const text = `$${amount.toFixed(amount > 0 && amount < 1 ? 4 : 2)}`;
+  if (totals.unpriced_calls === 0) return text;
+  return amount > 0 ? `at least ${text}` : "cost unknown";
 }

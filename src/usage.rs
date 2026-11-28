@@ -25,7 +25,60 @@ pub struct UsageTotals {
     pub unreported_calls: u64,
 }
 
+const SUMMARY_TASKS: i64 = 200;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskUsage {
+    pub task_id: String,
+    pub totals: UsageTotals,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsageSummary {
+    /// Since local midnight.
+    pub today: UsageTotals,
+    pub all_time: UsageTotals,
+    /// The most recently active tasks first.
+    pub tasks: Vec<TaskUsage>,
+}
+
+/// Unix time of the latest local midnight.
+pub fn start_of_today() -> i64 {
+    let now = chrono::Local::now();
+    now.date_naive()
+        .and_time(chrono::NaiveTime::MIN)
+        .and_local_timezone(chrono::Local)
+        .earliest()
+        // Some zones skip midnight when clocks change.
+        .map_or_else(|| now.timestamp() - 24 * 60 * 60, |start| start.timestamp())
+}
+
 impl RuntimeStore {
+    pub fn usage_summary(&self, agent_id: &str) -> Result<UsageSummary> {
+        let task_ids = {
+            let db = self.db()?;
+            let mut statement = db.prepare(
+                "SELECT task_id FROM usage_records WHERE agent_id=?1 GROUP BY task_id ORDER BY MAX(id) DESC LIMIT ?2",
+            )?;
+            statement
+                .query_map(params![agent_id, SUMMARY_TASKS], |row| {
+                    row.get::<_, String>(0)
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        Ok(UsageSummary {
+            today: self.usage_totals(agent_id, None, Some(start_of_today()))?,
+            all_time: self.usage_totals(agent_id, None, None)?,
+            tasks: task_ids
+                .into_iter()
+                .map(|task_id| {
+                    let totals = self.usage_totals(agent_id, Some(&task_id), None)?;
+                    Ok(TaskUsage { task_id, totals })
+                })
+                .collect::<Result<_>>()?,
+        })
+    }
+
     /// Save a `Usage` event to the ledger; other events are ignored.
     pub fn record_usage(&self, agent_id: &str, task_id: &str, event: &AgentEvent) -> Result<()> {
         let AgentEvent::Usage {
@@ -227,5 +280,46 @@ mod tests {
         let totals = store.usage_totals(&agent, Some(&task), None).unwrap();
         assert_eq!((totals.calls, totals.total_tokens), (1, 140));
         assert_eq!((totals.cost_usd_micros, totals.unpriced_calls), (0, 1));
+    }
+
+    #[test]
+    fn a_summary_splits_today_from_all_time_and_lists_each_task() {
+        let (store, agent, task) = setup();
+        let other = store
+            .create_task(&agent, "Second", None, None, false, None)
+            .unwrap();
+        store
+            .record_usage(&agent, &task, &call(100, Some(1.0), true))
+            .unwrap();
+        store
+            .db()
+            .unwrap()
+            .execute("UPDATE usage_records SET created_at=0", [])
+            .unwrap();
+        store
+            .record_usage(&agent, &other.id, &call(40, Some(2.0), true))
+            .unwrap();
+        let summary = store.usage_summary(&agent).unwrap();
+        assert_eq!(summary.all_time.cost_usd_micros, 3_000_000);
+        assert_eq!(summary.today.cost_usd_micros, 2_000_000);
+        assert_eq!(summary.tasks.len(), 2);
+        let spent = |id: &str| {
+            summary
+                .tasks
+                .iter()
+                .find(|entry| entry.task_id == id)
+                .unwrap()
+                .totals
+                .cost_usd_micros
+        };
+        assert_eq!((spent(&task), spent(&other.id)), (1_000_000, 2_000_000));
+    }
+
+    #[test]
+    fn the_day_starts_at_the_most_recent_local_midnight() {
+        use super::start_of_today;
+        let now = crate::runtime::unix_now();
+        let start = start_of_today();
+        assert!(start <= now && now - start <= 25 * 60 * 60);
     }
 }

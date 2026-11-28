@@ -30,7 +30,7 @@ import {
   type EventTriggerRecord,
   type TaskRecord,
   type TaskActionRecord,
-  type RuntimeEvent,
+  type RuntimeEvent, type UsageSummary,
   type ModelConfig,
   type PluginEntry,
   type McpServerConfig,
@@ -42,7 +42,7 @@ import { defaultWorkspace, findInstalledCore, readInstallRecord, type InstallRec
 type PendingRequest = {
   expectedType: "setup_config" | "setup_saved" | "providers" | "models" | "provider_tested" | "model_changed"
     | "agents" | "agent_saved" | "agent_deleted" | "tasks" | "task_saved" | "task_deleted" | "task_actions" | "task_actions_reconciled" | "approvals" | "approval_resolved"
-    | "memory" | "memory_saved" | "memory_deleted" | "schedules" | "schedule_saved" | "schedule_deleted" | "event_triggers" | "event_trigger_saved" | "event_trigger_deleted" | "runtime_events" | "runtime_subscribed" | "agent_presence" | "browser_view" | "groups" | "group_transcript"
+    | "memory" | "memory_saved" | "memory_deleted" | "schedules" | "schedule_saved" | "schedule_deleted" | "event_triggers" | "event_trigger_saved" | "event_trigger_deleted" | "runtime_events" | "usage_summary" | "runtime_subscribed" | "agent_presence" | "browser_view" | "groups" | "group_transcript"
     | "plugins" | "plugin_saved" | "plugin_deleted" | "mcp_servers" | "mcp_catalog_result" | "mcp_saved" | "mcp_deleted"
     | "history_list" | "commands" | "command_output";
   resolve: (value: ServerEvent) => void;
@@ -1260,6 +1260,12 @@ app.whenReady().then(async () => {
     const response = await requestLuma("runtime_events", (request_id) => ({ type: "events_since", data: { request_id, sequence: after, limit: 1000, agent_id: agentId } }));
     if (response.type !== "runtime_events") throw new Error("Unexpected response to events_since.");
     return response.data.events;
+  });
+
+  handleIpc("luma:get-usage-summary", async (_event, agentId: string): Promise<UsageSummary> => {
+    const response = await requestLuma("usage_summary", (request_id) => ({ type: "usage_summary", data: { request_id, agent_id: agentId } }));
+    if (response.type !== "usage_summary") throw new Error("Unexpected response to usage_summary.");
+    return response.data.summary;
   });
 
   handleIpc("luma:create-task", async (_event, input: { agentId: string; request: string; workspace?: string; conversationId?: string }) => {

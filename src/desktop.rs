@@ -896,6 +896,14 @@ impl DesktopServer {
                         self.runtime.events_since(sequence, limit.unwrap_or(100))?
                     },
                 },
+                ClientMessage::UsageSummary {
+                    request_id,
+                    agent_id,
+                } => ServerEvent::UsageSummary {
+                    request_id,
+                    summary: self.runtime.usage_summary(&agent_id)?,
+                    agent_id,
+                },
                 ClientMessage::RuntimeCapabilities { request_id } => {
                     ServerEvent::RuntimeCapabilities {
                         request_id,
@@ -921,6 +929,7 @@ impl DesktopServer {
                             "teammate_browser".into(),
                             "teammate_welcome".into(),
                             "agent_evaluation".into(),
+                            "usage_tracking".into(),
                             "github_integration".into(),
                             "browser_automation".into(),
                             "global_agent_inbox".into(),
@@ -1549,6 +1558,7 @@ fn is_runtime_message(message: &ClientMessage) -> bool {
             | ClientMessage::EventTriggerDelete { .. }
             | ClientMessage::EventTriggerSetEnabled { .. }
             | ClientMessage::EventsSince { .. }
+            | ClientMessage::UsageSummary { .. }
             | ClientMessage::RuntimeCapabilities { .. }
     )
 }
