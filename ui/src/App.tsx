@@ -9,7 +9,9 @@ import { sessionClient, useSession } from "./session";
 
 import { Message } from "./components/Message";
 import { Composer } from "./components/Composer";
-import { Header } from "./components/Header";
+import { ToolRun } from "./components/ToolRun";
+import { KeyHints } from "./components/ui/KeyHints";
+import { PAD, safeText } from "./components/ui/layout";
 import { ModelPicker } from "./components/ModelPicker";
 import { CommandPalette } from "./components/CommandPalette";
 import { CommandPanel } from "./components/CommandPanel";
@@ -96,10 +98,6 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
   >(null);
   const [transcriptOffset, setTranscriptOffset] = useState(0);
   const rootElement = useRef<DOMElement>(null);
-  const toolActivityTriggers = useRef<
-    Array<{ id: string; element: DOMElement }>
-  >([]);
-  toolActivityTriggers.current = [];
   const attachmentTrigger = useRef<DOMElement>(null);
   const exitConfirmAction = useRef<DOMElement>(null);
   const exitCancelAction = useRef<DOMElement>(null);
@@ -136,9 +134,12 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
       : recentMessages.length;
   const visibleMessageStart = Math.max(0, messageEnd - messageWindowSize);
   const visibleMessages = recentMessages.slice(visibleMessageStart, messageEnd);
-  const hasConversation = state.messages.some(
-    (message) => message.role !== "system",
-  );
+  const busy =
+    state.status === "thinking" ||
+    state.status === "working" ||
+    state.status === "streaming" ||
+    state.status === "waiting" ||
+    state.status === "cancelling";
   const copyLatestResponse = () => {
     const latest = [...state.messages]
       .reverse()
@@ -351,6 +352,12 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     }
   });
 
+  const clicksReachTranscript = !(
+    exitConfirmation || state.modelPicker || commandPaletteOpen ||
+    conversationSearchOpen || switcherMode || commandPanel || teammatesOpen ||
+    state.question || state.confirmation || attachmentMode
+  );
+
   useTerminalMouse(rootElement, (event, contains) => {
     if (exitConfirmation && event.action === "press" && event.button === 0) {
       if (contains(exitConfirmAction.current)) exit();
@@ -376,15 +383,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
       return;
     }
     if (event.action !== "press" || event.button !== 0) return;
-    const toolTrigger = toolActivityTriggers.current.find(({ element }) =>
-      contains(element),
-    );
-    if (toolTrigger)
-      setExpandedToolGroups((current) => ({
-        ...current,
-        [toolTrigger.id]: !(current[toolTrigger.id] ?? false),
-      }));
-    else if (contains(attachmentTrigger.current)) {
+    if (contains(attachmentTrigger.current)) {
       setAttachmentMode(true);
       setAttachmentError("");
       setInput("");
@@ -435,23 +434,16 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
 
   if (state.connection !== "connected") {
     return (
-      <Box ref={rootElement} flexDirection="column" paddingX={2} paddingY={1}>
-        <Text color={theme.brand} bold>
-          LUMA
-        </Text>
+      <Box ref={rootElement} flexDirection="column" paddingX={PAD} paddingY={1}>
         {state.connection === "connecting" ? (
-          <Text color={theme.muted}>Connecting...</Text>
+          <Text color={theme.dim}>Connecting to Luma…</Text>
         ) : (
-          <>
-            <Text color={theme.error}>Couldn't connect to Luma Core</Text>
-            <Text color={theme.muted}>
-              {state.connectionError ?? "The core process failed to start."}
-            </Text>
-            <Text color={theme.chrome}>
-              Check the core installation and try launching Luma again. Ctrl+C
-              to exit.
-            </Text>
-          </>
+          <Text color={theme.rem}>
+            Couldn't connect to Luma Core:{" "}
+            {safeText(state.connectionError ?? "the core process failed to start.")
+              .replace(/\s+/g, " ")}{" "}
+            Check that luma-core is installed, then run luma again. Ctrl+C exits.
+          </Text>
         )}
         {exitConfirmation ? (
           <Box marginTop={1} flexDirection="row" gap={2}>
@@ -469,21 +461,11 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
       ref={rootElement}
       flexDirection="column"
       width="100%"
-      paddingX={fullScreen ? 2 : 1}
+      paddingX={PAD}
       height={
         fullScreen && stdout.isTTY ? Math.max(1, stdout.rows - 1) : undefined
       }
     >
-      <Header
-        session={state.session}
-        gitBranch={state.gitStatus?.branch}
-        changedFiles={state.gitStatus?.files.length}
-        sessionTabs={state.sessionTabs}
-        activeChatId={state.activeChatId}
-        fullScreen={fullScreen}
-        onSelectSession={restoreChat}
-      />
-
       {teammatesOpen ? (
         <TeammatesManager
           client={sessionClient}
@@ -508,16 +490,16 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                       ? payload.title
                       : notice.event_type;
                 const agent = notice.agent_id
-                  ? ` · agent ${notice.agent_id.slice(0, 8)}`
+                  ? `  (agent ${notice.agent_id.slice(0, 8)})`
                   : "";
                 return (
-                  <Text key={notice.event_id} color={theme.secondary}>
-                    · {detail}
-                    {agent}{" "}
-                    <Text color={theme.chrome}>[Ctrl+D dismiss oldest]</Text>
+                  <Text key={notice.event_id} color={theme.dim}>
+                    {safeText(detail)}
+                    {agent}
                   </Text>
                 );
               })}
+              <KeyHints hints={["ctrl+d dismiss notice"]} />
             </Box>
           ) : null}
 
@@ -702,19 +684,9 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
             minHeight={0}
             overflow={fullScreen ? "hidden" : "visible"}
           >
-            {!hasConversation ? (
-              <Box flexDirection="column" marginTop={2} marginBottom={1}>
-                <Text color={theme.text} bold>
-                  What are we working on?
-                </Text>
-                <Text color={theme.muted}>
-                  Ask Luma to explore, explain, or change this codebase.
-                </Text>
-              </Box>
-            ) : null}
             {transcriptOffset > 0 ? (
-              <Text color={theme.chrome}>
-                ↑ Viewing older messages · scroll down or press End for latest
+              <Text color={theme.faint}>
+                Older messages. Press End for latest.
               </Text>
             ) : null}
             {visibleMessages.map((message, index) => {
@@ -735,55 +707,20 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                   groupEnd += 1;
                 const group = recentMessages.slice(groupStart, groupEnd);
                 const groupId = group[0]?.id ?? message.id;
-                const expanded = expandedToolGroups[groupId] ?? false;
-                const toolNames = group.map(
-                  (tool) =>
-                    tool.content.split("\n", 1)[0]?.split(" ")[0] ?? "tool",
-                );
-                const activeGroup = group.some((tool) =>
-                  tool.content.startsWith(`${state.activeTool}:`),
-                );
                 return (
-                  <Box
+                  <ToolRun
                     key={`tool-group-${message.id}`}
-                    flexDirection="column"
-                    marginTop={1}
-                  >
-                    <Box
-                      ref={(element) => {
-                        if (element)
-                          toolActivityTriggers.current.push({
-                            id: groupId,
-                            element,
-                          });
-                      }}
-                    >
-                      <Text color={activeGroup ? theme.brand : theme.chrome}>
-                        {activeGroup ? "◌" : "↳"} {expanded ? "Hide" : "Show"}{" "}
-                        {group.length} tool{" "}
-                        {group.length === 1 ? "call" : "calls"}
-                        <Text color={theme.muted}>
-                          {" "}
-                          · {toolNames.slice(0, 3).join(" · ")}
-                          {toolNames.length > 3
-                            ? ` +${toolNames.length - 3}`
-                            : ""}
-                        </Text>
-                        <Text color={theme.chrome}> · Cmd/Ctrl+O</Text>
-                      </Text>
-                    </Box>
-                    {expanded
-                      ? group.map((tool) => (
-                          <Message
-                            key={tool.id}
-                            message={tool}
-                            running={tool.content.startsWith(
-                              `${state.activeTool}:`,
-                            )}
-                          />
-                        ))
-                      : null}
-                  </Box>
+                    tools={group}
+                    live={busy && groupEnd === recentMessages.length}
+                    expanded={expandedToolGroups[groupId] ?? false}
+                    active={clicksReachTranscript}
+                    onToggle={() =>
+                      setExpandedToolGroups((current) => ({
+                        ...current,
+                        [groupId]: !(current[groupId] ?? false),
+                      }))
+                    }
+                  />
                 );
               }
               const isStreamingMessage =
@@ -916,14 +853,6 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
               }}
             />
           </Box>
-          {fullScreen ? (
-            <Text color={theme.chrome}>
-              FULL SCREEN · Ctrl+F to return · scroll to browse history
-            </Text>
-          ) : null}
-          <Text color={theme.chrome}>
-            Shift+drag select text · Cmd+C (macOS) / Ctrl+Shift+C (Linux) copy
-          </Text>
         </>
       )}
       {exitConfirmation ? (

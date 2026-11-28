@@ -31,3 +31,14 @@ export function fit(text: string, width: number): string {
   }
   return `${kept}…${" ".repeat(width - used - 1)}`;
 }
+
+/**
+ * Model output, tool errors and pasted text are untrusted terminal text. This
+ * removes escape sequences and control bytes, keeping newlines and tabs.
+ */
+export function safeText(text: string): string {
+  return text
+    .replace(/\u001B\][^\u0007\u001B]*(?:\u0007|\u001B\\)/g, "")
+    .replace(/\u001B\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g, "");
+}
