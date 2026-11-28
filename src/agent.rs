@@ -340,72 +340,103 @@ fn validate_agent_tool_paths(root: &Path, name: &str, input: &str) -> Result<()>
     Ok(())
 }
 
+/// Unchanged lines shown on each side of a change.
+const PREVIEW_CONTEXT: usize = 3;
+/// Size at which a change preview is cut.
+const PREVIEW_BYTES: usize = 12_000;
+/// The longest line comparison, in old lines times new lines.
+const PREVIEW_CELLS: usize = 250_000;
+
 fn unified_preview(path: &str, old: &str, new: &str) -> String {
     let old_lines: Vec<&str> = old.lines().collect();
     let new_lines: Vec<&str> = new.lines().collect();
-    if old_lines.len().saturating_mul(new_lines.len()) > 250_000 {
-        let mut output = format!("--- a/{path}\n+++ b/{path}\n");
-        for line in &old_lines {
-            output.push('-');
-            output.push_str(line);
-            output.push('\n');
-            if output.len() > 6_000 {
+
+    // Compare only what lies between the shared start and end, so that a small
+    // change in a long file is never lost to the size limits below.
+    let prefix = old_lines
+        .iter()
+        .zip(&new_lines)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let suffix = old_lines[prefix..]
+        .iter()
+        .rev()
+        .zip(new_lines[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let old_middle = &old_lines[prefix..old_lines.len() - suffix];
+    let new_middle = &new_lines[prefix..new_lines.len() - suffix];
+
+    let mut output = format!("--- a/{path}\n+++ b/{path}\n");
+    if old_middle.len().saturating_mul(new_middle.len()) > PREVIEW_CELLS {
+        // Too large to compare: show the start of each side and say it was cut.
+        for line in old_middle {
+            if !push_preview_line(&mut output, '-', line, PREVIEW_BYTES / 2) {
                 break;
             }
         }
-        for line in &new_lines {
-            output.push('+');
-            output.push_str(line);
-            output.push('\n');
-            if output.len() > 12_000 {
+        for line in new_middle {
+            if !push_preview_line(&mut output, '+', line, PREVIEW_BYTES) {
                 break;
             }
         }
         output.push_str("… large diff truncated\n");
         return output;
     }
-    let width = new_lines.len() + 1;
-    let mut lcs = vec![0u32; (old_lines.len() + 1) * width];
-    for i in (0..old_lines.len()).rev() {
-        for j in (0..new_lines.len()).rev() {
-            let index = i * width + j;
-            lcs[index] = if old_lines[i] == new_lines[j] {
-                1 + lcs[(i + 1) * width + j + 1]
-            } else {
-                lcs[(i + 1) * width + j].max(lcs[i * width + j + 1])
-            };
+
+    let mut ops: Vec<(char, &str)> = Vec::with_capacity(old_lines.len().max(new_lines.len()));
+    ops.extend(old_lines[..prefix].iter().map(|line| (' ', *line)));
+    ops.extend(line_changes(old_middle, new_middle));
+    ops.extend(
+        old_lines[old_lines.len() - suffix..]
+            .iter()
+            .map(|line| (' ', *line)),
+    );
+
+    // Each hunk is a range of `ops`. Ranges that touch or overlap are one hunk.
+    let mut hunks: Vec<(usize, usize)> = Vec::new();
+    for (index, (sign, _)) in ops.iter().enumerate() {
+        if *sign == ' ' {
+            continue;
+        }
+        let start = index.saturating_sub(PREVIEW_CONTEXT);
+        let end = (index + PREVIEW_CONTEXT + 1).min(ops.len());
+        match hunks.last_mut() {
+            Some(last) if start <= last.1 => last.1 = end,
+            _ => hunks.push((start, end)),
         }
     }
-    let mut output = format!(
-        "--- a/{path}\n+++ b/{path}\n@@ -1,{} +1,{} @@\n",
-        old_lines.len(),
-        new_lines.len()
-    );
-    let (mut i, mut j) = (0, 0);
-    while i < old_lines.len() || j < new_lines.len() {
-        if i < old_lines.len() && j < new_lines.len() && old_lines[i] == new_lines[j] {
-            output.push(' ');
-            output.push_str(old_lines[i]);
-            output.push('\n');
-            i += 1;
-            j += 1;
-        } else if i < old_lines.len()
-            && (j == new_lines.len() || lcs[(i + 1) * width + j] >= lcs[i * width + j + 1])
-        {
-            output.push('-');
-            output.push_str(old_lines[i]);
-            output.push('\n');
-            i += 1;
-        } else {
-            output.push('+');
-            output.push_str(new_lines[j]);
-            output.push('\n');
-            j += 1;
+
+    // Lines of each file that come before `ops[seen]`.
+    let (mut old_before, mut new_before, mut seen) = (0, 0, 0);
+    let mut cut = false;
+    'hunks: for (start, end) in hunks {
+        for (sign, _) in &ops[seen..start] {
+            old_before += usize::from(*sign != '+');
+            new_before += usize::from(*sign != '-');
         }
-        if output.len() > 12_000 {
-            output.push_str("… diff truncated\n");
+        seen = start;
+        let old_count = ops[start..end].iter().filter(|op| op.0 != '+').count();
+        let new_count = ops[start..end].iter().filter(|op| op.0 != '-').count();
+        // An empty side has no first line, and is written `0,0`.
+        let old_start = if old_count == 0 { 0 } else { old_before + 1 };
+        let new_start = if new_count == 0 { 0 } else { new_before + 1 };
+        if output.len() >= PREVIEW_BYTES {
+            cut = true;
             break;
         }
+        output.push_str(&format!(
+            "@@ -{old_start},{old_count} +{new_start},{new_count} @@\n"
+        ));
+        for (sign, line) in &ops[start..end] {
+            if !push_preview_line(&mut output, *sign, line, PREVIEW_BYTES) {
+                cut = true;
+                break 'hunks;
+            }
+        }
+    }
+    if cut {
+        output.push_str("… diff truncated\n");
     }
     if old.ends_with('\n') != new.ends_with('\n') {
         if !old.ends_with('\n') {
@@ -416,6 +447,60 @@ fn unified_preview(path: &str, old: &str, new: &str) -> String {
         }
     }
     output
+}
+
+/// Appends one diff line. Returns false when the line did not fit within
+/// `limit` bytes, after writing as much of it as did.
+fn push_preview_line(output: &mut String, sign: char, line: &str, limit: usize) -> bool {
+    let Some(room) = limit.checked_sub(output.len() + 2) else {
+        return false;
+    };
+    let mut keep = line.len().min(room);
+    while !line.is_char_boundary(keep) {
+        keep -= 1;
+    }
+    if keep == 0 && !line.is_empty() {
+        return false;
+    }
+    output.push(sign);
+    output.push_str(&line[..keep]);
+    output.push('\n');
+    keep == line.len()
+}
+
+/// The lines of `old` and `new` as kept (` `), removed (`-`) and added (`+`),
+/// following their longest common subsequence.
+fn line_changes<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<(char, &'a str)> {
+    let width = new.len() + 1;
+    let mut lcs = vec![0u32; (old.len() + 1) * width];
+    for i in (0..old.len()).rev() {
+        for j in (0..new.len()).rev() {
+            let index = i * width + j;
+            lcs[index] = if old[i] == new[j] {
+                1 + lcs[(i + 1) * width + j + 1]
+            } else {
+                lcs[(i + 1) * width + j].max(lcs[i * width + j + 1])
+            };
+        }
+    }
+    let mut changes = Vec::with_capacity(old.len() + new.len());
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() || j < new.len() {
+        if i < old.len() && j < new.len() && old[i] == new[j] {
+            changes.push((' ', old[i]));
+            i += 1;
+            j += 1;
+        } else if i < old.len()
+            && (j == new.len() || lcs[(i + 1) * width + j] >= lcs[i * width + j + 1])
+        {
+            changes.push(('-', old[i]));
+            i += 1;
+        } else {
+            changes.push(('+', new[j]));
+            j += 1;
+        }
+    }
+    changes
 }
 
 #[cfg(test)]
@@ -795,6 +880,86 @@ mod change_preview_tests {
     fn preview_reports_missing_final_newline() {
         let diff = unified_preview("sample.txt", "same", "same\n");
         assert!(diff.contains("No newline at end of old file"));
+    }
+
+    fn numbered_lines() -> String {
+        (1..=2000).map(|n| format!("line {n}\n")).collect()
+    }
+
+    fn hunk_count(diff: &str) -> usize {
+        diff.lines().filter(|line| line.starts_with("@@")).count()
+    }
+
+    /// The last line that is not a `\ No newline…` marker.
+    fn last_content_line(diff: &str) -> &str {
+        diff.lines()
+            .rfind(|line| !line.starts_with('\\'))
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn change_at_end_of_long_file_is_shown() {
+        let old = numbered_lines();
+        let new = old.replace("line 1999\n", "line changed\n");
+        let diff = unified_preview("long.txt", &old, &new);
+        assert!(diff.contains("-line 1999\n"), "{diff}");
+        assert!(diff.contains("+line changed\n"), "{diff}");
+        assert!(diff.contains("@@ -1996,5 +1996,5 @@"), "{diff}");
+        assert!(!diff.contains("line 10\n"), "{diff}");
+        assert!(!diff.lines().any(|line| line.starts_with('…')), "{diff}");
+    }
+
+    #[test]
+    fn distant_changes_make_two_hunks() {
+        let old = numbered_lines();
+        let new = old
+            .replace("line 10\n", "ten\n")
+            .replace("line 500\n", "five hundred\n");
+        assert_eq!(hunk_count(&unified_preview("long.txt", &old, &new)), 2);
+    }
+
+    #[test]
+    fn near_changes_merge_into_one_hunk() {
+        let old = numbered_lines();
+        let new = old
+            .replace("line 10\n", "ten\n")
+            .replace("line 16\n", "sixteen\n");
+        assert_eq!(hunk_count(&unified_preview("long.txt", &old, &new)), 1);
+    }
+
+    #[test]
+    fn new_file_uses_zero_old_range() {
+        let diff = unified_preview("new.txt", "", "a\nb\n");
+        assert!(diff.contains("@@ -0,0 +1,2 @@"), "{diff}");
+    }
+
+    #[test]
+    fn oversized_change_is_marked_truncated() {
+        let old = numbered_lines();
+        let new: String = (1..=2000).map(|n| format!("other {n}\n")).collect();
+        let diff = unified_preview("long.txt", &old, &new);
+        assert!(last_content_line(&diff).starts_with('…'), "{diff}");
+        assert!(diff.len() < 14_000, "{}", diff.len());
+    }
+
+    #[test]
+    fn huge_line_marks_truncation() {
+        let huge = "é".repeat(20_000);
+        let old = format!("first\n{huge}\nmiddle\nlast\n");
+        let new = format!("first\nx{huge}\nmiddle\nchanged\n");
+        let diff = unified_preview("wide.txt", &old, &new);
+        assert!(last_content_line(&diff).starts_with('…'), "{diff}");
+        assert!(diff.len() < 14_000, "{}", diff.len());
+    }
+
+    #[test]
+    fn large_file_small_change_is_complete() {
+        let old = numbered_lines();
+        let new = old.replace("line 1000\n", "line one thousand\n");
+        let diff = unified_preview("long.txt", &old, &new);
+        assert!(diff.contains("-line 1000\n"), "{diff}");
+        assert!(diff.contains("+line one thousand\n"), "{diff}");
+        assert!(!diff.lines().any(|line| line.starts_with('…')), "{diff}");
     }
 }
 
