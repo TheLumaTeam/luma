@@ -8,6 +8,7 @@ import { Markdown } from "../Markdown";
 import { Message } from "../Message";
 import { QuestionPrompt } from "../QuestionPrompt";
 import { ToolRun } from "../ToolRun";
+import { Viewport } from "../Viewport";
 import { ActionRow } from "../ui/ActionRow";
 import { KeyHints } from "../ui/KeyHints";
 import { taskNotice } from "./model";
@@ -117,12 +118,7 @@ export function TeammateChat({
 
   return (
     <Box flexDirection="column" flexGrow={fill ? 1 : 0} minHeight={0}>
-      <Box
-        flexDirection="column"
-        flexGrow={fill ? 1 : 0}
-        minHeight={0}
-        overflow={fill ? "hidden" : "visible"}
-      >
+      <Viewport fill={fill}>
         {older ? <Text color={theme.faint}>Older messages. Press End for latest.</Text> : null}
         {loading ? (
           <Text color={theme.dim}>Loading {name}'s history…</Text>
@@ -131,7 +127,7 @@ export function TeammateChat({
         ) : (
           <Transcript lines={lines} live={taskId !== null} active={active} expanded={expanded} onToggle={onToggle} />
         )}
-      </Box>
+      </Viewport>
       {notice ? (
         <Box marginTop={1}>
           <Text color={theme.acc}>{notice}</Text>

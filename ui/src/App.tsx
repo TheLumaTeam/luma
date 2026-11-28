@@ -10,6 +10,7 @@ import { sessionClient, useSession } from "./session";
 import { Message } from "./components/Message";
 import { Composer } from "./components/Composer";
 import { ToolRun } from "./components/ToolRun";
+import { Viewport } from "./components/Viewport";
 import { ApprovalPrompt } from "./components/ApprovalPrompt";
 import { ExitPrompt } from "./components/ExitPrompt";
 import { changeNotShown } from "./approval";
@@ -421,7 +422,10 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     if (event.action !== "press" || event.button !== 0) return;
   });
 
-  useTerminalFullscreen(fullScreen);
+  // What is being approved must be readable in full. A full screen cuts off
+  // what does not fit and has no scrollback, so it waits for the answer.
+  const fillScreen = fullScreen && !state.confirmation;
+  useTerminalFullscreen(fillScreen);
 
   async function attachFile(pathInput: string) {
     try {
@@ -490,7 +494,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
       width="100%"
       paddingX={PAD}
       height={
-        fullScreen && stdout.isTTY ? Math.max(1, stdout.rows - 1) : undefined
+        fillScreen && stdout.isTTY ? Math.max(1, stdout.rows - 1) : undefined
       }
     >
       {teammatesOpen ? (
@@ -530,13 +534,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
             </Box>
           ) : null}
 
-          <Box
-            flexDirection="column"
-            width="100%"
-            flexGrow={fullScreen ? 1 : 0}
-            minHeight={0}
-            overflow={fullScreen ? "hidden" : "visible"}
-          >
+          <Viewport fill={fillScreen}>
             {!hasConversation ? (
               <Opening
                 path={shortPath(state.session.workspace)}
@@ -602,7 +600,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                 />
               );
             })}
-          </Box>
+          </Viewport>
 
           {exitConfirmation ? (
             <ExitPrompt title="Exit Luma?" onExit={exit} onStay={() => setExitConfirmation(false)} />
