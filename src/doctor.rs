@@ -217,7 +217,7 @@ fn desktop_app(home: &Path, lookup: Lookup) -> Check {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::{collections::HashMap, os::unix::fs::PermissionsExt};
+    use std::{collections::HashMap, os::unix::fs::symlink};
 
     struct Fixture {
         root: tempfile::TempDir,
@@ -233,8 +233,16 @@ mod tests {
         fn write(&self, relative: &str, content: &str) {
             let path = self.path(relative);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, content).unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::write(path, content).unwrap();
+        }
+
+        /// Puts a system program at `relative`. Running a script written here
+        /// fails on Linux when another test forks while it is still open.
+        fn tool(&self, relative: &str, program: &str) {
+            let path = self.path(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let _ = fs::remove_file(&path);
+            symlink(program, path).unwrap();
         }
 
         /// An installation in which every check passes.
@@ -245,10 +253,9 @@ mod tests {
                 env: HashMap::new(),
                 record: InstallRecord::default(),
             };
-            let tool = "#!/bin/sh\necho 1.0\n";
-            fixture.write("luma/runtime/node/bin/node", tool);
-            fixture.write("tools/rg", tool);
-            fixture.write("tools/git", tool);
+            for relative in ["luma/runtime/node/bin/node", "tools/rg", "tools/git"] {
+                fixture.tool(relative, "/usr/bin/true");
+            }
             fixture.write("luma/runtime/node_modules/playwright/package.json", "{}");
             fixture.write("browsers/chromium-1234/marker", "");
             fixture.write(
@@ -256,9 +263,9 @@ mod tests {
                 "[model]\nprovider = \"ollama\"\nendpoint = \"http://x\"\nname = \"m\"\n",
             );
             if cfg!(target_os = "macos") {
-                fixture.write("user/Applications/Luma.app/Contents/MacOS/Luma", tool);
+                fixture.write("user/Applications/Luma.app/Contents/MacOS/Luma", "");
             } else {
-                fixture.write("luma/desktop/Luma", tool);
+                fixture.write("luma/desktop/Luma", "");
                 fixture.write("user/.local/share/applications/luma.desktop", "");
             }
             fixture.record.luma_home = Some(fixture.path("luma").display().to_string());
@@ -333,7 +340,7 @@ mod tests {
     #[test]
     fn a_tool_that_cannot_run_fails() {
         let fixture = Fixture::healthy();
-        fixture.write("tools/rg", "#!/bin/sh\nexit 3\n");
+        fixture.tool("tools/rg", "/usr/bin/false");
         assert_eq!(fixture.problems(), [("ripgrep", Status::Failed)]);
     }
 
