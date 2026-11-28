@@ -31,11 +31,24 @@ export type UiSessionInfo = SessionInfo & {
   dirty?: boolean;
 };
 
+/** What is known about one tool call, beyond its transcript text. */
+export type ToolInfo = {
+  name: string;
+  /** Unknown for finished calls in a reopened chat. */
+  input: string | null;
+  running: boolean;
+  failed: boolean;
+  durationMs: number | null;
+  startedAt: number | null;
+  diff: string | null;
+};
+
 export interface Message {
   id: string;
   role: Role;
   content: string;
   timestamp: number;
+  tool?: ToolInfo;
 }
 
 export type Status =
@@ -62,6 +75,8 @@ export interface UiState {
   };
   lastPromptTokens: number | null;
   status: Status;
+  /** A cancel was sent and the core has not yet said it stopped. */
+  cancelPending: boolean;
   activeTool: string | null;
   confirmation: { name: string; input: string } | null;
   question: { question_id: string; prompt: string; choices: string[] } | null;
@@ -112,6 +127,7 @@ export const initialState: UiState = {
   lastPromptTokens: null,
 
   status: "idle",
+  cancelPending: false,
   activeTool: null,
   confirmation: null,
   question: null,

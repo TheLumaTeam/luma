@@ -7,6 +7,7 @@ import { startDesktopServer, stopDesktopServer } from "./server";
 import { LumaClient } from "./client";
 
 import { initialState, type UiState } from "./state";
+import { finishTool, snapshotUpdate, startedTool } from "./transcript";
 
 import type { AgentEvent, ServerEvent } from "./protocol";
 import type { AppConfig, SupportedProvider } from "./protocol";
@@ -114,28 +115,17 @@ export function useSession(initialSetup = false) {
             role: "tool",
             content: `${event.data.name}: ${event.data.input}`,
             timestamp: Date.now(),
+            tool: startedTool(event.data.name, event.data.input, Date.now()),
           });
           status = "working";
           activeTool = event.data.name;
           break;
 
-        case "ToolFinished": {
-          const tool = [...messages]
-            .reverse()
-            .find((message) => message.role === "tool");
-          if (tool) {
-            const index = messages.findIndex(
-              (message) => message.id === tool.id,
-            );
-            messages[index] = {
-              ...tool,
-              content: `${tool.content}\n${event.data.name} — ${event.data.duration_ms} ms${event.data.failed ? " (failed)" : ""}${event.data.diff ? `\n${event.data.diff}` : ""}`,
-            };
-          }
+        case "ToolFinished":
+          messages.splice(0, messages.length, ...finishTool(messages, event.data));
           status = "thinking";
           activeTool = null;
           break;
-        }
 
         case "ConfirmationRequired":
           status = "waiting";
@@ -187,6 +177,10 @@ export function useSession(initialSetup = false) {
         ...current,
         messages,
         status,
+        cancelPending:
+          event.type === "Cancelled" || event.type === "Finished"
+            ? false
+            : current.cancelPending,
         activeTool,
         confirmation,
         question,
@@ -237,14 +231,7 @@ export function useSession(initialSetup = false) {
             ].slice(0, 6);
           })(),
           usage: event.data.session.usage,
-          lastPromptTokens: null,
-          messages: event.data.session.messages.map((message) => ({
-            id: crypto.randomUUID(),
-            role: message.role,
-            content: message.content,
-            timestamp: Date.now(),
-          })),
-          status: event.data.session.busy ? "thinking" : "idle",
+          ...snapshotUpdate(current, event.data.session),
           confirmation: event.data.session.confirmation,
           question: event.data.session.question ?? null,
           autoMode: event.data.session.auto_mode === true,
@@ -574,7 +561,7 @@ export function useSession(initialSetup = false) {
           ["thinking", "working", "streaming", "waiting"].includes(state.status)
         ) {
           client.send({ type: "cancel" });
-          setState((current) => ({ ...current, status: "cancelling" }));
+          setState((current) => ({ ...current, status: "cancelling", cancelPending: true }));
         } else {
           addMessage("system", "There is no active request to cancel.");
         }
@@ -786,7 +773,7 @@ export function useSession(initialSetup = false) {
     },
     cancel() {
       client.send({ type: "cancel" });
-      setState((current) => ({ ...current, status: "cancelling" }));
+      setState((current) => ({ ...current, status: "cancelling", cancelPending: true }));
     },
     selectProvider(provider: SupportedProvider, apiKey?: string) {
       setState((current) =>
