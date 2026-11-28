@@ -31,12 +31,17 @@ fn parse_usage_event(event: &str) -> Option<Usage> {
     let value: Value = serde_json::from_str(data).ok()?;
     let usage = &value["usageMetadata"];
     let prompt_tokens = usage["promptTokenCount"].as_u64().unwrap_or(0);
-    let completion_tokens = usage["candidatesTokenCount"].as_u64().unwrap_or(0);
+    let cache_read_tokens = usage["cachedContentTokenCount"].as_u64().unwrap_or(0);
+    // Thinking tokens are billed as output but reported separately.
+    let completion_tokens = usage["candidatesTokenCount"].as_u64().unwrap_or(0)
+        + usage["thoughtsTokenCount"].as_u64().unwrap_or(0);
     let total_tokens = usage["totalTokenCount"]
         .as_u64()
         .unwrap_or(prompt_tokens + completion_tokens);
     (prompt_tokens > 0 || completion_tokens > 0 || total_tokens > 0).then_some(Usage {
         prompt_tokens,
+        cache_read_tokens,
+        cache_write_tokens: 0,
         completion_tokens,
         total_tokens,
     })
@@ -137,5 +142,16 @@ mod tests {
         assert_eq!(usage.prompt_tokens, 80);
         assert_eq!(usage.completion_tokens, 25);
         assert_eq!(usage.total_tokens, 105);
+    }
+
+    #[test]
+    fn counts_thinking_as_output_and_reports_cached_input() {
+        let usage = parse_usage_event(
+            "data: {\"usageMetadata\":{\"promptTokenCount\":80,\"cachedContentTokenCount\":60,\"candidatesTokenCount\":25,\"thoughtsTokenCount\":40,\"totalTokenCount\":145}}",
+        )
+        .unwrap();
+        assert_eq!(usage.prompt_tokens, 80);
+        assert_eq!(usage.cache_read_tokens, 60);
+        assert_eq!(usage.completion_tokens, 65);
     }
 }

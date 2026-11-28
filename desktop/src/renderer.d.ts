@@ -4,7 +4,7 @@ import type {
   SetupProvider,
 } from "./stores/setupStore";
 import type { LumaAgentEvent } from "./preload";
-import type { AgentConfiguration, AgentKind, AgentRecord, ApprovalRecord, ChatSummary, CommandDescriptor, MemoryEntry, MemoryScope, ScheduleRecord, EventTriggerRecord, TaskRecord, TaskActionRecord, RuntimeEvent, PluginEntry, InstalledPlugin, McpServerConfig, McpCatalog } from "../../shared/protocol";
+import type { AgentConfiguration, AgentKind, AgentRecord, ApprovalRecord, ChatSummary, CommandDescriptor, MemoryEntry, MemoryScope, ScheduleRecord, EventTriggerRecord, TaskRecord, TaskActionRecord, RuntimeEvent, UsageSummary, PluginEntry, InstalledPlugin, McpServerConfig, McpCatalog } from "../../shared/protocol";
 import type { ChatAttachment } from "../../shared/attachments";
 
 declare global {
@@ -33,6 +33,7 @@ declare global {
       getTasks(agentId?: string): Promise<TaskRecord[]>;
       getTaskActions(id: string): Promise<TaskActionRecord[]>;
       reconcileTaskActions(id: string, acknowledgement: string): Promise<number>;
+      getUsageSummary(agentId: string): Promise<UsageSummary>;
       getRuntimeEvents(agentId: string, sequence?: number): Promise<RuntimeEvent[]>;
       createTask(input: { agentId: string; request: string; workspace?: string; conversationId?: string }): Promise<TaskRecord>;
       cancelTask(id: string): Promise<TaskRecord>;

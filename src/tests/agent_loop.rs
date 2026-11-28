@@ -1068,3 +1068,75 @@ async fn auto_mode_never_lets_the_model_clear_a_destructive_command() {
     let events = run_command_in_auto_mode("rm -rf nothing-here", None).await;
     assert!(asked(&events) && !ran(&events));
 }
+
+#[tokio::test]
+async fn a_run_over_its_budget_pauses_without_calling_the_model() {
+    let store = crate::runtime::RuntimeStore::open_in_memory_for_tests();
+    let configuration = crate::runtime::AgentConfiguration {
+        task_token_budget: Some(10),
+        ..Default::default()
+    };
+    let teammate = store
+        .create_agent(
+            "Ada",
+            None,
+            crate::runtime::AgentKind::Teammates,
+            configuration,
+        )
+        .unwrap();
+    let guard = crate::budget::BudgetGuard::new(store, &teammate.id, "task").unwrap();
+    guard.observe(&AgentEvent::Usage {
+        prompt_tokens: 10,
+        completion_tokens: 0,
+        total_tokens: 10,
+        cost_usd: 0.0,
+        priced: false,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        provider: String::new(),
+        model: String::new(),
+        reported: true,
+    });
+
+    for force_react in [true, false] {
+        let tools = ToolRegistry::new();
+        let model = MockModel::new(vec![]);
+        let requests = model.clone();
+        let react = crate::react::ReAct::new(model.clone(), &tools);
+        let mut agent = Agent::new(model, react, tools, History::default(), String::new());
+        agent.set_force_react(force_react);
+        agent.set_budget(guard.clone());
+        let (event_tx, mut event_rx) = mpsc::channel::<AgentEvent>(100);
+        let (input_tx, input_rx) = mpsc::channel::<String>(1);
+        let (_confirmation_tx, confirmation_rx) = mpsc::channel::<Confirmation>(1);
+        let (_question_tx, question_rx) = mpsc::channel::<QuestionAnswer>(1);
+        let cancel = CancellationToken::new();
+        input_tx.send("hello there".into()).await.unwrap();
+        drop(input_tx);
+        agent
+            .run(
+                input_rx,
+                event_tx,
+                cancel.clone(),
+                crate::session::RequestCancellation::new(cancel),
+                confirmation_rx,
+                question_rx,
+            )
+            .await
+            .unwrap();
+
+        let mut events = Vec::new();
+        while let Ok(event) = event_rx.try_recv() {
+            events.push(event);
+        }
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                AgentEvent::BudgetExceeded { reason } if reason.contains("task limit")
+            )),
+            "{events:?}"
+        );
+        assert!(matches!(events.last(), Some(AgentEvent::Finished)));
+        assert!(requests.requests().is_empty(), "force_react={force_react}");
+    }
+}

@@ -1,6 +1,6 @@
 import type { NotificationPreferences } from "./notificationPreferences";
 import { contextBridge, ipcRenderer } from "electron";
-import { parseServerEvent, type AgentPresence, type BrowserView, type GroupMessage, type GroupRecord, type ServerEvent, type AgentConfiguration, type AgentKind, type AgentRecord, type ApprovalRecord, type ChatSummary, type CommandDescriptor, type MemoryEntry, type MemoryScope, type ScheduleRecord, type EventTriggerRecord, type TaskRecord, type TaskActionRecord, type RuntimeEvent, type PluginEntry, type InstalledPlugin, type McpServerConfig, type McpCatalog } from "../../shared/protocol";
+import { parseServerEvent, type AgentPresence, type BrowserView, type GroupMessage, type GroupRecord, type ServerEvent, type AgentConfiguration, type AgentKind, type AgentRecord, type ApprovalRecord, type ChatSummary, type CommandDescriptor, type MemoryEntry, type MemoryScope, type ScheduleRecord, type EventTriggerRecord, type TaskRecord, type TaskActionRecord, type RuntimeEvent, type UsageSummary, type PluginEntry, type InstalledPlugin, type McpServerConfig, type McpCatalog } from "../../shared/protocol";
 import type { ChatAttachment } from "../../shared/attachments";
 
 export type LumaAgentEvent = ServerEvent;
@@ -53,6 +53,7 @@ contextBridge.exposeInMainWorld("luma", {
   getTasks: (agentId?: string): Promise<TaskRecord[]> => invoke("luma:get-tasks", agentId),
   getTaskActions: (id: string): Promise<TaskActionRecord[]> => invoke("luma:get-task-actions", id),
   reconcileTaskActions: (id: string, acknowledgement: string): Promise<number> => invoke("luma:reconcile-task-actions", id, acknowledgement),
+  getUsageSummary: (agentId: string): Promise<UsageSummary> => invoke("luma:get-usage-summary", agentId),
   getRuntimeEvents: (agentId: string, sequence?: number): Promise<RuntimeEvent[]> => invoke("luma:get-runtime-events", agentId, sequence),
   createTask: (input: { agentId: string; request: string; workspace?: string; conversationId?: string }): Promise<TaskRecord> => invoke("luma:create-task", input),
   cancelTask: (id: string): Promise<TaskRecord> => invoke("luma:cancel-task", id),

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 use crate::runtime::{RuntimeEvent, RuntimeStore};
+use crate::usage::UsageTotals;
 
 use super::Tool;
 
@@ -46,10 +47,8 @@ struct MetricsInput {
 
 #[derive(Default, Clone)]
 struct Counters {
-    prompt_tokens: u64,
-    completion_tokens: u64,
-    total_tokens: u64,
-    cost_usd: f64,
+    /// Read from the usage ledger, not from the event window.
+    usage: UsageTotals,
     tools_started: u64,
     tools_finished: u64,
     tool_duration_ms: u128,
@@ -74,12 +73,6 @@ impl Counters {
         };
         let data = &event.payload["data"];
         match kind {
-            "Usage" => {
-                self.prompt_tokens += data["prompt_tokens"].as_u64().unwrap_or(0);
-                self.completion_tokens += data["completion_tokens"].as_u64().unwrap_or(0);
-                self.total_tokens += data["total_tokens"].as_u64().unwrap_or(0);
-                self.cost_usd += data["cost_usd"].as_f64().unwrap_or(0.0);
-            }
             "ToolStarted" => self.tools_started += 1,
             "ToolFinished" => {
                 self.tools_finished += 1;
@@ -94,10 +87,11 @@ impl Counters {
 
     fn into_json(self) -> Value {
         json!({
-            "prompt_tokens": self.prompt_tokens,
-            "completion_tokens": self.completion_tokens,
-            "total_tokens": self.total_tokens,
-            "cost_usd": self.cost_usd,
+            "prompt_tokens": self.usage.prompt_tokens,
+            "completion_tokens": self.usage.completion_tokens,
+            "total_tokens": self.usage.total_tokens,
+            "cost_usd": self.usage.cost_usd_micros as f64 / 1_000_000.0,
+            "unpriced_calls": self.usage.unpriced_calls,
             "tools_started": self.tools_started,
             "tools_finished": self.tools_finished,
             "tool_duration_ms": self.tool_duration_ms,
@@ -116,7 +110,7 @@ impl Tool for ExecutionMetrics {
     }
 
     fn model_guide(&self) -> &str {
-        "Use to inspect historical execution cost, token consumption, tool reliability/latency, and task outcomes. cost_usd is an estimate using Luma's default token rates, not authoritative provider billing; local and custom OpenAI-compatible endpoints may use different pricing. Metrics reflect persisted events (up to the latest 1000 per agent) and task records; they do not include in-memory activity that has not been persisted yet."
+        "Use to inspect historical execution cost, token consumption, tool reliability/latency, and task outcomes. cost_usd is an estimate from the prices the user set in config.toml, not authoritative provider billing; calls to models without a price add nothing and are counted in unpriced_calls. Token and cost totals cover every recorded call. Tool metrics reflect persisted events (up to the latest 1000 per agent) and task records; they do not include in-memory activity that has not been persisted yet."
     }
 
     fn execute(&self, input: &str) -> Result<String> {
@@ -167,7 +161,11 @@ impl Tool for ExecutionMetrics {
                 "status": agent.status,
                 "provider": agent.configuration.provider,
                 "model": agent.configuration.model,
-                "metrics": counters.into_json(),
+                "metrics": Counters {
+                    usage: store.usage_totals(&agent.id, None, None)?,
+                    ..counters
+                }
+                .into_json(),
                 "events_analyzed": events.len(),
                 "event_window_full": events.len() == EVENT_LIMIT_PER_AGENT,
             }));
@@ -176,7 +174,10 @@ impl Tool for ExecutionMetrics {
         let task_metrics = tasks
             .into_iter()
             .map(|task| {
-                let metrics = task_counters.remove(&task.id).unwrap_or_default();
+                let mut metrics = task_counters.remove(&task.id).unwrap_or_default();
+                metrics.usage = store
+                    .usage_totals(&task.agent_id, Some(&task.id), None)
+                    .unwrap_or_default();
                 let terminal = matches!(
                     task.status,
                     crate::runtime::TaskStatus::Completed
@@ -360,6 +361,13 @@ impl Tool for AgentEvaluation {
 
 #[cfg(test)]
 mod tests {
+    fn measured_call() -> crate::event::AgentEvent {
+        serde_json::from_value(serde_json::json!({
+            "type":"Usage", "data":{"prompt_tokens":100,"completion_tokens":40,"total_tokens":140,"cost_usd":0.0125,"priced":true}
+        }))
+        .unwrap()
+    }
+
     use super::*;
     use crate::runtime::{AgentConfiguration, AgentKind, TaskStatus};
 
@@ -386,12 +394,15 @@ mod tests {
         store
             .transition_task(&task.id, TaskStatus::Running, None, None)
             .unwrap();
+        store
+            .record_usage(&agent.id, &task.id, &measured_call())
+            .unwrap();
         append_agent_event(
             &store,
             &agent.id,
             &task.id,
             json!({
-                "type":"Usage", "data":{"prompt_tokens":100,"completion_tokens":40,"total_tokens":140,"cost_usd":0.0125}
+                "type":"Usage", "data":{"prompt_tokens":100,"completion_tokens":40,"total_tokens":140,"cost_usd":0.0125,"priced":true}
             }),
         );
         append_agent_event(

@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod budget;
 pub mod chats;
 pub mod commands;
 pub mod config;
@@ -18,6 +19,7 @@ pub mod logging;
 pub mod mcp;
 pub mod model;
 pub mod plugins;
+pub mod pricing;
 pub mod protocol;
 pub mod provider;
 pub mod react;
@@ -27,6 +29,7 @@ pub mod safety;
 pub mod session;
 pub mod tasks;
 pub mod tools;
+pub mod usage;
 pub mod worker;
 pub mod workspace;
 

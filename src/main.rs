@@ -1,4 +1,5 @@
 mod agent;
+mod budget;
 mod chats;
 mod commands;
 mod config;
@@ -18,6 +19,7 @@ mod logging;
 mod mcp;
 mod model;
 mod plugins;
+mod pricing;
 mod protocol;
 mod provider;
 mod react;
@@ -27,6 +29,7 @@ mod safety;
 mod session;
 mod tasks;
 mod tools;
+mod usage;
 mod worker;
 mod workspace;
 
@@ -202,7 +205,7 @@ async fn run() -> Result<()> {
     // ReAct model (shared by action selection and final responses)
     // ========================================================
 
-    let model = DynamicModel::new(&config.model);
+    let model = DynamicModel::new(&config.model, &config.pricing);
     let react = react::ReAct::new(model.clone(), &tools);
 
     // ========================================================
@@ -352,7 +355,7 @@ async fn run_desktop_server() -> Result<()> {
     // ReAct
     // ========================================================
 
-    let model = model::DynamicModel::new(&config.model);
+    let model = model::DynamicModel::new(&config.model, &config.pricing);
     let react = react::ReAct::new(model.clone(), &tools);
 
     // ========================================================

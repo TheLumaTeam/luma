@@ -35,10 +35,16 @@ fn parse_usage_event(event: &str) -> Option<Usage> {
         "message_delta" => &value["usage"],
         _ => return None,
     };
-    let prompt_tokens = usage["input_tokens"].as_u64().unwrap_or(0);
+    // Anthropic's input_tokens excludes cached input.
+    let cache_read_tokens = usage["cache_read_input_tokens"].as_u64().unwrap_or(0);
+    let cache_write_tokens = usage["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+    let prompt_tokens =
+        usage["input_tokens"].as_u64().unwrap_or(0) + cache_read_tokens + cache_write_tokens;
     let completion_tokens = usage["output_tokens"].as_u64().unwrap_or(0);
     Some(Usage {
         prompt_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
         completion_tokens,
         total_tokens: prompt_tokens + completion_tokens,
     })
@@ -128,7 +134,10 @@ impl Model for AnthropicModel {
                     {
                         let mut usage = guard.clone().unwrap_or_default();
                         if update.prompt_tokens > 0 {
+                            // The input counters are cumulative and arrive together.
                             usage.prompt_tokens = update.prompt_tokens;
+                            usage.cache_read_tokens = update.cache_read_tokens;
+                            usage.cache_write_tokens = update.cache_write_tokens;
                         }
                         if update.completion_tokens > 0 {
                             usage.completion_tokens = update.completion_tokens;
@@ -164,5 +173,16 @@ mod tests {
         .unwrap();
         assert_eq!(start.prompt_tokens, 120);
         assert_eq!(delta.completion_tokens, 45);
+    }
+
+    #[test]
+    fn counts_cached_tokens_as_part_of_the_prompt() {
+        let usage = parse_usage_event(
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"cache_creation_input_tokens\":200,\"cache_read_input_tokens\":3000}}}",
+        )
+        .unwrap();
+        assert_eq!(usage.prompt_tokens, 3210);
+        assert_eq!(usage.cache_write_tokens, 200);
+        assert_eq!(usage.cache_read_tokens, 3000);
     }
 }

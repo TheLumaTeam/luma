@@ -15,6 +15,7 @@ type Props = {
     completion_tokens: number;
     total_tokens: number;
     cost_usd_micros: number;
+    unpriced_calls?: number;
   };
   lastPromptTokens: number | null;
   draftTokensEstimate: number;
@@ -165,9 +166,13 @@ export function PromptHeader({
             session {formatTokens(usage.total_tokens)} tok
           </Text>
         ) : null}
+        {usage.cost_usd_micros === 0 && usage.unpriced_calls ? (
+          <Text color={theme.chrome}>cost unknown</Text>
+        ) : null}
         {usage.cost_usd_micros > 0 ? (
           <Text color={theme.chrome}>
-            ${(usage.cost_usd_micros / 1_000_000).toFixed(4)}
+            {usage.unpriced_calls ? "≥" : ""}$
+            {(usage.cost_usd_micros / 1_000_000).toFixed(4)}
           </Text>
         ) : null}
       </Box>

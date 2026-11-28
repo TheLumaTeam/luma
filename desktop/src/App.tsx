@@ -38,7 +38,7 @@ import ErrorNotice from "./components/ErrorNotice";
 import "./components/ModelMenu.css";
 import "./components/NewTeammate.css";
 import SuggestionMenu from "./components/SuggestionMenu";
-import { LEAD_CHECK_IN_SCHEDULE_ID, mainConversationId, SILENT_REPLY } from "../../shared/protocol";
+import { formatUsageCost, LEAD_CHECK_IN_SCHEDULE_ID, mainConversationId, SILENT_REPLY } from "../../shared/protocol";
 import { ApprovalCard } from "./components/ApprovalCard";
 import { BrowserPanel } from "./components/BrowserPanel";
 import { GroupChat } from "./components/GroupChat";
@@ -54,7 +54,8 @@ import { relativeTime } from "./utils/relativeTime";
 import { describeError } from "./utils/describeError";
 import { summarizeActivity } from "./utils/summarizeActivity";
 import { describeSchedule } from "./utils/describeSchedule";
-import type { AgentConfiguration, AgentRecord, ApprovalRecord, CommandDescriptor, MemoryEntry, MemoryScope, ScheduleRecord, EventTriggerRecord, TaskRecord, TaskActionRecord, RuntimeEvent } from "../../shared/protocol";
+import BudgetSettings from "./components/BudgetSettings";
+import type { AgentConfiguration, AgentRecord, ApprovalRecord, CommandDescriptor, MemoryEntry, MemoryScope, ScheduleRecord, EventTriggerRecord, TaskRecord, TaskActionRecord, RuntimeEvent, UsageSummary } from "../../shared/protocol";
 import { formatChatPrompt, type ChatAttachment } from "../../shared/attachments";
 import { MascotCustomizer } from "./components/MascotCustomizer";
 import { getProfileDisplayName, useProfileStore } from "./stores/profileStore";
@@ -3662,11 +3663,21 @@ function CodeInspector({ workspacePath, onOpenFile }: {
   );
 }
 
+function taskUsageLabel(summary: UsageSummary | null, taskId: string): string {
+  const totals = summary?.tasks.find((entry) => entry.task_id === taskId)?.totals;
+  if (!totals) return "";
+  // Without a price, tokens say more than "cost unknown".
+  return totals.cost_usd_micros > 0 || totals.unpriced_calls === 0
+    ? ` · ${formatUsageCost(totals)}`
+    : ` · ${totals.total_tokens.toLocaleString()} tokens`;
+}
+
 function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWithEnter, onSendWithEnterChange, autoScrollToLatest, onAutoScrollToLatestChange, showToolActivity, onShowToolActivityChange, onOpenSettings, titlebarStatus, onTitlebarStatusSettled }: { onSidebarChange: (sidebar: React.ReactNode) => void; onOpenFile: (path: string) => void; onHandoffToCode: (prompt: string) => void; sendWithEnter: boolean; onSendWithEnterChange: (value: boolean) => void; autoScrollToLatest: boolean; onAutoScrollToLatestChange: (value: boolean) => void; showToolActivity: boolean; onShowToolActivityChange: (value: boolean) => void; onOpenSettings: () => void; titlebarStatus: TitlebarStatus | null; onTitlebarStatusSettled: () => void }) {
   const [selectedGroupId, setSelectedGroupId] = useState("");
   const [agents, setAgents] = useState<AgentRecord[]>([]);
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const [runtimeEvents, setRuntimeEvents] = useState<RuntimeEvent[]>([]);
+  const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null);
   const [runtimeEventsLoadedAgentId, setRuntimeEventsLoadedAgentId] = useState<string | null>(null);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const [schedules, setSchedules] = useState<ScheduleRecord[]>([]);
@@ -4283,6 +4294,10 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
           setRuntimeEvents(events);
           setRuntimeEventsLoadedAgentId(selectedAgentId);
         }
+        // A core without usage tracking rejects this; the panel then omits it.
+        const summary = await window.luma.getUsageSummary(selectedAgentId).catch((): null => null);
+        if (disposed) return;
+        setUsageSummary(summary);
       } catch (reason) {
         if (!disposed) setError(reason instanceof Error ? reason.message : String(reason));
       } finally {
@@ -4291,6 +4306,7 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
       }
     };
     setRuntimeEvents([]);
+    setUsageSummary(null);
     void load();
     loadEventsRef.current = () => void load();
     const timer = window.setInterval(load, 15_000);
@@ -4362,6 +4378,19 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
     else void inspectTaskRecovery(taskId, origin);
   }
 
+  // Resume fails with a reason while a limit still applies. Review is only
+  // needed when a tool action's outcome is unknown.
+  function renderPausedActions(task: TaskRecord, origin: "inbox" | "chat") {
+    return <>
+      <div className="text-[12px] text-[var(--luma-text-muted)]">{task.error ?? "Paused."}</div>
+      <div className="luma-inbox-actions">
+        <button type="button" className="luma-inspector-action is-primary" disabled={busy} onClick={() => void perform(() => window.luma.retryTask(task.id))}>Resume</button>
+        <button type="button" className="luma-inspector-action" disabled={recoveryLoading} onClick={() => toggleTaskRecovery(task.id, origin)}>{recoveryTaskId === task.id && recoveryOrigin === origin ? "Hide recovery" : "Review recovery"}</button>
+        <button type="button" className="luma-inspector-action is-ghost" disabled={busy} onClick={() => void perform(() => window.luma.cancelTask(task.id))}>Cancel task</button>
+      </div>
+    </>;
+  }
+
   function renderRecoveryPanel(taskId: string) {
     return <TaskRecoveryPanel
       actions={recoveryActions}
@@ -4422,7 +4451,8 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
   const allFailures = tasks.filter((task) => (task.status === "failed" || task.status === "interrupted") && inScope(task)).sort(newestFirst);
   const inboxFailures = allFailures.filter((task) => !dismissed.has(task.id));
   const dismissedFailures = allFailures.filter((task) => dismissed.has(task.id));
-  const inboxCount = approvals.length + inboxQuestions.length + inboxFailures.length;
+  const inboxPaused = tasks.filter((task) => task.status === "paused" && inScope(task)).sort(newestFirst);
+  const inboxCount = approvals.length + inboxQuestions.length + inboxPaused.length + inboxFailures.length;
   const showEachFailure = inboxFailures.length === 1 || failuresOpen || (recoveryOrigin === "inbox" && inboxFailures.some((task) => task.id === recoveryTaskId));
   const agentSchedules = schedules.filter((schedule) => schedule.agent_id === selectedAgentId);
   const inboxTask = (task: TaskRecord) => {
@@ -4438,6 +4468,7 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
         {/* An interrupted run may have actions to reconcile, so it can't be cleared away. */}
         {task.status === "failed" && <button type="button" className="luma-inspector-action is-ghost" onClick={() => dismiss([task.id])}>Dismiss</button>}
       </div>}
+      {task.status === "paused" && renderPausedActions(task, "inbox")}
       {recoveryTaskId === task.id && recoveryOrigin === "inbox" && renderRecoveryPanel(task.id)}
     </div>;
   };
@@ -4498,8 +4529,9 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
                         <TaskQuestionCard task={task} name={selectedAgent.name} busy={busy} onAnswer={answerTaskQuestion} />
                         {approvals.filter((approval) => approval.task_id === task.id || tasks.some((child) => child.id === approval.task_id && child.parent_task_id === task.id)).map((approval) => <ApprovalCard key={approval.id} approval={approval} teammate={agents.find((agent) => agent.id === approval.agent_id)?.name ?? "A teammate"} busy={busy} onResolve={(allowed) => void perform(() => window.luma.resolveApproval(approval.id, allowed))} />)}
                         {!hasAnswer && timeline.length === 0 && task.status === "failed" && <TeammateFailure error={task.error} onChangeModel={() => setModelPickerOpen(true)} />}
-                        {!hasAnswer && timeline.length === 0 && task.status !== "waiting_for_input" && task.status !== "failed" && <div className="text-[12px] text-[var(--luma-text-muted)]">{task.status === "completed" ? "No text response was recorded for this task." : task.error ?? (task.status === "cancelled" ? "Cancelled." : "Thinking…")}</div>}
+                        {!hasAnswer && timeline.length === 0 && task.status !== "waiting_for_input" && task.status !== "failed" && task.status !== "paused" && <div className="text-[12px] text-[var(--luma-text-muted)]">{task.status === "completed" ? "No text response was recorded for this task." : task.error ?? (task.status === "cancelled" ? "Cancelled." : "Thinking…")}</div>}
                         {task.status === "failed" || task.status === "interrupted" ? <button type="button" disabled={recoveryLoading} onClick={() => toggleTaskRecovery(task.id, "chat")} className="luma-btn-ghost mt-2">{recoveryTaskId === task.id && recoveryOrigin === "chat" ? "Hide recovery" : "Review recovery"}</button> : null}
+                        {task.status === "paused" && renderPausedActions(task, "chat")}
                         {recoveryTaskId === task.id && recoveryOrigin === "chat" && renderRecoveryPanel(task.id)}
                       </div></div></div>}
                       {tasks.filter((child) => child.parent_task_id === task.id).length > 0 && <div className="ml-12 space-y-1.5 border-l border-[var(--luma-border)] pl-3">
@@ -4668,6 +4700,7 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
                         <label className="luma-settings-full-field">API endpoint<input value={modelEndpointDraft} onChange={(event) => setModelEndpointDraft(event.target.value)} className="luma-input" placeholder="Inherit global endpoint" /></label>
                       </div>
                       <div className="luma-settings-save-row"><span>Provider and model IDs must be supported by your configured runtime.</span><button type="button" disabled={busy || (modelProviderDraft === (selectedAgent.configuration.provider ?? "") && modelNameDraft === (selectedAgent.configuration.model ?? "") && modelEndpointDraft === (selectedAgent.configuration.endpoint ?? ""))} onClick={() => void perform(() => saveAgentConfiguration({ ...selectedAgent.configuration, provider: modelProviderDraft.trim() || null, model: modelNameDraft.trim() || null, endpoint: modelEndpointDraft.trim() || null }))} className="luma-btn-primary">Save model settings</button></div>
+                      <BudgetSettings key={selectedAgent.id} configuration={selectedAgent.configuration} busy={busy} onSave={(configuration) => void perform(() => saveAgentConfiguration(configuration))} />
                     </section>
 
                     <section data-settings-section="instructions" className="luma-settings-section">
@@ -4765,6 +4798,7 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
                 </div>;
               })}
               {inboxQuestions.map(inboxTask)}
+              {inboxPaused.map(inboxTask)}
               {inboxFailures.length > 1 && <div className="luma-inbox-group">
                 <button type="button" aria-expanded={showEachFailure} onClick={() => { if (showEachFailure) closeTaskRecovery(); setFailuresOpen(!showEachFailure); }}><strong>{inboxFailures.length} tasks didn't finish</strong><span>{showEachFailure ? "Hide" : "Review"}</span></button>
                 {inboxFailures.some((task) => task.status === "failed") && <button type="button" className="luma-inspector-action is-ghost" onClick={() => dismiss(inboxFailures.filter((task) => task.status === "failed").map((task) => task.id))}>Dismiss failed</button>}
@@ -4784,6 +4818,7 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
             </section>}
             <section>
               <h3>In progress</h3>
+              {usageSummary?.blocked && <p className="mb-2 text-[11.5px] leading-5 text-[var(--luma-text-muted)]">{usageSummary.blocked} New work waits until tomorrow or until you raise the limit.</p>}
               {inspectorActiveTasks.length === 0 ? <p className="luma-inspector-empty">Nothing running right now.</p> : inspectorActiveTasks.map((task) => <button key={task.id} type="button" className={`luma-inspector-task ${selectedTaskId === task.conversation_id ? "is-selected" : ""}`} onClick={() => { setSelectedTaskId(task.conversation_id); setActiveTab("chat"); }}>
                 <span className="luma-inspector-task-avatar"><MascotAvatar seed={selectedAgent?.name ?? "Teammate"} mascot={selectedAgent?.configuration.mascot} size={28} activity={taskMascotActivity(task)} /></span>
                 <span className="min-w-0 flex-1"><span className="luma-inspector-task-title">{task.title || task.request}</span><span className="luma-inspector-task-subtitle"><i className="luma-task-mark" data-status={task.status} aria-hidden="true" />{statusLabel(task.status)}</span></span>
@@ -4799,7 +4834,7 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
               <h3>Done</h3>
               {inspectorCompletedTasks.length === 0 ? <p className="luma-inspector-empty">Completed work will appear here.</p> : inspectorCompletedTasks.map((task) => <button key={task.id} type="button" className={`luma-inspector-task ${selectedTaskId === task.conversation_id ? "is-selected" : ""}`} onClick={() => { setSelectedTaskId(task.conversation_id); setActiveTab("chat"); }}>
                 <span className="luma-inspector-task-avatar"><MascotAvatar seed={selectedAgent?.name ?? "Teammate"} mascot={selectedAgent?.configuration.mascot} size={25} /></span>
-                <span className="min-w-0 flex-1"><span className="luma-inspector-task-title">{task.title || task.request}</span><span className="luma-inspector-task-subtitle"><i className="luma-task-mark" data-status={task.status} aria-hidden="true" />{statusLabel(task.status)} · {relativeTime(task.updated_at)}</span></span>
+                <span className="min-w-0 flex-1"><span className="luma-inspector-task-title">{task.title || task.request}</span><span className="luma-inspector-task-subtitle"><i className="luma-task-mark" data-status={task.status} aria-hidden="true" />{statusLabel(task.status)} · {relativeTime(task.updated_at)}{taskUsageLabel(usageSummary, task.id)}</span></span>
               </button>)}
             </section>
           </div> : inspectorTab === "insights" ? <div id="teammate-inspector-panel" role="tabpanel" aria-labelledby={`teammate-inspector-tab-${inspectorTab}`} tabIndex={0} className="luma-teammate-inspector-body">
@@ -4808,10 +4843,9 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
               const completed = terminal.filter((task) => task.status === "completed").length;
               const failed = terminal.filter((task) => task.status === "failed").length;
               const interrupted = terminal.filter((task) => task.status === "interrupted").length;
-              const toolEvents = runtimeEvents.filter((event) => event.event_type === "task.agent_event").map((event) => event.payload as { type?: string; data?: { failed?: boolean; duration_ms?: number; prompt_tokens?: number; completion_tokens?: number } });
+              const toolEvents = runtimeEvents.filter((event) => event.event_type === "task.agent_event").map((event) => event.payload as { type?: string; data?: { failed?: boolean; duration_ms?: number } });
               const toolFinished = toolEvents.filter((event) => event.type === "ToolFinished");
               const toolFailures = toolFinished.filter((event) => event.data?.failed).length;
-              const usage = toolEvents.filter((event) => event.type === "Usage").reduce((total, event) => total + (event.data?.prompt_tokens ?? 0) + (event.data?.completion_tokens ?? 0), 0);
               const completionRate = terminal.length ? Math.round((completed / terminal.length) * 100) : null;
               const toolSuccessRate = toolFinished.length ? Math.round(((toolFinished.length - toolFailures) / toolFinished.length) * 100) : null;
               return <section><h3>Agent evaluation</h3><p className="mb-1 text-[11.5px] leading-5 text-[var(--luma-text-muted)]">A scorecard from persisted task outcomes and tool events. It measures operational reliability, not the quality of generated answers.</p><p className="mb-3 text-[11.5px] text-[var(--luma-text-muted)]">Model · {selectedAgent?.configuration.provider ?? "Global provider"} / {selectedAgent?.configuration.model ?? "Global model"}</p>
@@ -4820,8 +4854,10 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
                   <div className="luma-inspector-task is-stacked"><span className="luma-inspector-task-subtitle">Tool success</span><strong className="text-lg">{toolSuccessRate === null ? "—" : `${toolSuccessRate}%`}</strong><span className="luma-inspector-task-subtitle">{toolFinished.length - toolFailures} of {toolFinished.length} calls</span></div>
                   <div className="luma-inspector-task is-stacked"><span className="luma-inspector-task-subtitle">Failed tasks</span><strong className="text-lg">{failed}</strong></div>
                   <div className="luma-inspector-task is-stacked"><span className="luma-inspector-task-subtitle">Interrupted tasks</span><strong className="text-lg">{interrupted}</strong></div>
-                  <div className="luma-inspector-task col-span-2"><span className="luma-inspector-task-subtitle">Recorded token usage</span><strong>{usage.toLocaleString()}</strong></div>
+                  {usageSummary && ([["Used today", usageSummary.today], ["Used in total", usageSummary.all_time]] as const).map(([label, totals]) => <div key={label} className="luma-inspector-task is-stacked"><span className="luma-inspector-task-subtitle">{label}</span><strong className="text-lg">{formatUsageCost(totals)}</strong><span className="luma-inspector-task-subtitle">{totals.total_tokens.toLocaleString()} tokens · {totals.calls.toLocaleString()} calls</span></div>)}
                 </div>
+                {usageSummary && usageSummary.all_time.unpriced_calls > 0 && <p className="mt-3 text-[11.5px] leading-5 text-[var(--luma-text-muted)]">{usageSummary.all_time.unpriced_calls.toLocaleString()} calls have no known cost. Add [[pricing]] entries to config.toml to price new calls.</p>}
+                {usageSummary && usageSummary.all_time.unreported_calls > 0 && <p className="mt-3 text-[11.5px] leading-5 text-[var(--luma-text-muted)]">The provider sent no token counts for {usageSummary.all_time.unreported_calls.toLocaleString()} calls, so these totals are too low.</p>}
                 <p className="mt-3 text-[11.5px] leading-5 text-[var(--luma-text-muted)]">Based on {agentTasks.length} saved tasks and {runtimeEvents.length} retained runtime events. Old events may fall outside the retention window.</p>
               </section>;
             })()}

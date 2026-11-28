@@ -659,8 +659,14 @@ impl DesktopServer {
                         .runtime
                         .get_task(&id)?
                         .ok_or_else(|| anyhow::anyhow!("task not found: {id}"))?;
-                    if task.status != TaskStatus::Failed && task.status != TaskStatus::Interrupted {
-                        anyhow::bail!("only failed or interrupted tasks can be retried");
+                    if !matches!(
+                        task.status,
+                        TaskStatus::Failed | TaskStatus::Interrupted | TaskStatus::Paused
+                    ) {
+                        anyhow::bail!("only failed, interrupted or paused tasks can be retried");
+                    }
+                    if let Some(reason) = self.runtime.budget_block(&task.agent_id, &id)? {
+                        anyhow::bail!("{reason} Raise the limit to resume this task.");
                     }
                     if self
                         .runtime
@@ -896,6 +902,14 @@ impl DesktopServer {
                         self.runtime.events_since(sequence, limit.unwrap_or(100))?
                     },
                 },
+                ClientMessage::UsageSummary {
+                    request_id,
+                    agent_id,
+                } => ServerEvent::UsageSummary {
+                    request_id,
+                    summary: self.runtime.usage_summary(&agent_id)?,
+                    agent_id,
+                },
                 ClientMessage::RuntimeCapabilities { request_id } => {
                     ServerEvent::RuntimeCapabilities {
                         request_id,
@@ -921,6 +935,7 @@ impl DesktopServer {
                             "teammate_browser".into(),
                             "teammate_welcome".into(),
                             "agent_evaluation".into(),
+                            "usage_tracking".into(),
                             "github_integration".into(),
                             "browser_automation".into(),
                             "global_agent_inbox".into(),
@@ -1549,6 +1564,7 @@ fn is_runtime_message(message: &ClientMessage) -> bool {
             | ClientMessage::EventTriggerDelete { .. }
             | ClientMessage::EventTriggerSetEnabled { .. }
             | ClientMessage::EventsSince { .. }
+            | ClientMessage::UsageSummary { .. }
             | ClientMessage::RuntimeCapabilities { .. }
     )
 }

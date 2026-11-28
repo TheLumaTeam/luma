@@ -246,3 +246,36 @@ The Desktop and Dashboard global Teammate Inboxes collect pending approvals,
 questions, failed and interrupted tasks, and recent completions across all
 Teammates. Interrupted tasks can be inspected there, reconciled against the
 action journal, and then retried.
+
+## Usage and budgets
+
+Luma records every model call a Teammate task makes, including summaries,
+safety checks, retries and chat titles. In Desktop, the **Insights** panel
+shows today's and all-time totals, and the **Work** list shows what each task
+used. Costs come from your own [model prices](configuration.md#model-prices)
+and are estimates. A call without a price has an unknown cost, and a call whose
+provider sent no token counts is flagged. Records from before this feature keep
+their token counts but not a cost. Records stay after you delete a task, and
+are removed when you delete the Teammate. Code chats outside Teammate tasks are
+not recorded.
+
+Under a Teammate's **Model** settings you can limit dollars or tokens, per day
+or per task. A day starts at local midnight. Limits are off by default.
+
+- Queued work over a limit stays queued. It starts when the new day begins or
+  you raise the limit.
+- A running task is checked before each model call. When a limit is reached it
+  pauses between steps. Use **Resume** after raising the limit, or cancel it.
+- A resumed task starts a new run. It is given the journal of the latest 24
+  tool actions and told not to repeat finished ones, but it makes new model
+  calls to pick up where it stopped.
+- If a tool action's outcome is unknown, review the recovery journal before
+  resuming.
+
+A limit is not a hard cap. A call's size is known only after it returns, so the
+call that reaches a limit can go past it. Tasks running at the same time can
+each add one more step. A task limit covers that task only, not work it
+delegates, which counts against the other Teammate's limits. A provider that
+sends no token counts cannot be limited, and a dollar limit cannot count a model
+without a price. In both cases the run shows a warning and continues. Use your
+provider's own spending controls if you need a strict cap.

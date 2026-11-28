@@ -257,6 +257,10 @@ pub struct UsageStats {
 
     /// Cost in millionths of a dollar, to keep it exactly representable.
     pub cost_usd_micros: u64,
+
+    /// Calls whose cost is unknown, so the total above is a lower bound.
+    #[serde(default)]
+    pub unpriced_calls: u64,
 }
 
 impl UsageStats {
@@ -1244,6 +1248,9 @@ impl Session {
             // client shows progress from the tool events instead.
             AgentEvent::ThinkingContent(_) => self.absorb(),
 
+            // Only Teammate tasks have budgets, and the gateway handles those.
+            AgentEvent::BudgetExceeded { .. } => self.absorb(),
+
             AgentEvent::PlanGenerated(content) => {
                 self.push(MessageLine::new(MessageRole::Plan, content));
                 self.state.status = BUSY_STATUS.into();
@@ -1358,7 +1365,10 @@ impl Session {
                 completion_tokens,
                 total_tokens,
                 cost_usd,
+                priced,
+                ..
             } => {
+                self.state.usage.unpriced_calls += u64::from(!priced);
                 self.state
                     .usage
                     .add(prompt_tokens, completion_tokens, total_tokens, cost_usd);
@@ -2136,6 +2146,12 @@ mod tests {
             completion_tokens: 5,
             total_tokens: 15,
             cost_usd: 0.25,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            provider: String::new(),
+            model: String::new(),
+            priced: true,
+            reported: true,
         });
 
         assert!(session.advance(before).is_none());
@@ -2354,12 +2370,24 @@ mod tests {
             completion_tokens: 5,
             total_tokens: 15,
             cost_usd: 0.5,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            provider: String::new(),
+            model: String::new(),
+            priced: true,
+            reported: true,
         });
         session.handle_event(AgentEvent::Usage {
             prompt_tokens: 1,
             completion_tokens: 1,
             total_tokens: 2,
             cost_usd: 0.25,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            provider: String::new(),
+            model: String::new(),
+            priced: true,
+            reported: true,
         });
 
         let usage = session.state().usage;

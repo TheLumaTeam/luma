@@ -615,7 +615,13 @@ fn render_info_panel(frame: &mut Frame, area: Rect, theme: &LumaTheme, info: &Lu
     lines.push(Line::from(vec![
         Span::styled("Cost       ", Style::default().fg(theme.space)),
         Span::styled(
-            format!("${:.6}", info.usage.cost_usd()),
+            if info.usage.unpriced_calls == 0 {
+                format!("${:.6}", info.usage.cost_usd())
+            } else if info.usage.cost_usd_micros > 0 {
+                format!("at least ${:.6}", info.usage.cost_usd())
+            } else {
+                "unknown (no price set)".to_string()
+            },
             Style::default()
                 .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),

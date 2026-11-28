@@ -331,7 +331,7 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
         ]);
         registry.retain(&retained);
     }
-    let model = DynamicModel::new(&model_config);
+    let model = DynamicModel::new(&model_config, &config.pricing);
     let title_model = model.clone();
     let react = if agent_record.kind == crate::runtime::AgentKind::Teammates {
         ReAct::new_teammate(model.clone(), &registry)
@@ -350,6 +350,11 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
         store.save_run_permissions(&task, &permissions)?;
     }
     agent.set_permission_profile(permissions);
+    agent.set_budget(crate::budget::BudgetGuard::new(
+        store.clone(),
+        &agent_record.id,
+        &task.id,
+    )?);
     agent.set_workspace_root(&std::env::current_dir()?)?;
     if agent_record.kind == crate::runtime::AgentKind::Teammates {
         // Added first so the user's own instructions below take precedence.
@@ -669,6 +674,7 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
 
     let mut finished = false;
     let mut cancelled = false;
+    let mut over_budget = false;
     let mut final_response = String::new();
     while !finished {
         tokio::select! {
@@ -680,6 +686,7 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
                     if matches!(event, AgentEvent::Cancelled) {
                         cancelled = true;
                     }
+                    over_budget |= matches!(event, AgentEvent::BudgetExceeded { .. });
                     finished = matches!(event, AgentEvent::Finished);
                     write_worker_output(&mut stdout, WorkerOutput::Event(event)).await?;
                 }
@@ -729,7 +736,8 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
         }
         Err(error) => Err(error.into()),
     };
-    if result.is_ok() && finished && !cancelled {
+    // A title is another model call, which a paused run must not make.
+    if result.is_ok() && finished && !cancelled && !over_budget {
         let title_cancel = CancellationToken::new();
         let title_generation = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -764,6 +772,14 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
                 }
             }
         }
+    }
+    // The title, and anything the agent could not report, is still metered.
+    for call in title_model.take_calls() {
+        write_worker_output(
+            &mut stdout,
+            WorkerOutput::Event(crate::agent::usage_event(call)),
+        )
+        .await?;
     }
     write_worker_output(&mut stdout, WorkerOutput::Done).await?;
     result
@@ -946,6 +962,15 @@ impl RuntimeSupervisor {
                                 continue;
                             }
                         }
+                        // Over budget work stays queued until the day or limit changes.
+                        match self.store.budget_block(&agent.id, &task.id) {
+                            Ok(None) => {}
+                            Ok(Some(_)) => continue,
+                            Err(error) => {
+                                tracing::warn!(task_id = %task.id, %error, "could not check the task's budget");
+                                continue;
+                            }
+                        }
                         let agent_limit = agent.configuration.max_concurrent_tasks.clamp(1, 8);
                         if active_agents.get(&agent.id).copied().unwrap_or(0) >= agent_limit { continue; }
                         let workspace_path = task.workspace.as_deref()
@@ -1111,6 +1136,7 @@ impl RuntimeSupervisor {
         let mut cancelled = false;
         let mut pending_approval_id: Option<String> = None;
         let mut pending_approval_tool: Option<String> = None;
+        let mut budget_pause: Option<String> = None;
         let mut active_actions: HashMap<String, Vec<String>> = HashMap::new();
         let lease_key = workspace
             .canonicalize()
@@ -1255,11 +1281,13 @@ impl RuntimeSupervisor {
                                         let _ = self.store.transition_task(task_id, TaskStatus::WaitingForInput, None, Some(checkpoint));
                                         let _ = self.store.set_agent_status(&agent.id, AgentStatus::Waiting);
                                     }
+                                    AgentEvent::BudgetExceeded { reason } => budget_pause = Some(reason.clone()),
                                     AgentEvent::Error(message) => failure = Some(message.clone()),
                                     AgentEvent::Finished
                                         if !cancelled => { terminal_status = if failure.is_some() { TaskStatus::Failed } else { TaskStatus::Completed }; }
                                     _ => {}
                                 }
+                                self.store.record_usage(&agent.id, task_id, &event)?;
                                 if !matches!(event, AgentEvent::PlanGenerated(_)) {
                                     let _ = self.store.append_event(Some(&agent.id), Some(task_id), "task.agent_event", serde_json::to_value(&event)?);
                                 }
@@ -1289,10 +1317,21 @@ impl RuntimeSupervisor {
                 TaskStatus::Cancelled
             };
         }
+        if let Some(reason) = budget_pause
+            && terminal_status == TaskStatus::Completed
+        {
+            terminal_status = TaskStatus::Paused;
+            failure = Some(reason);
+        }
         self.store.mark_unfinished_task_actions_uncertain(task_id)?;
         let _ = self
             .store
             .transition_task(task_id, terminal_status, failure, None);
+        if terminal_status == TaskStatus::Paused
+            && let Err(error) = self.store.settle_paused_actions(task_id)
+        {
+            tracing::warn!(task_id = %task_id, %error, "could not acknowledge a paused task's actions");
+        }
         Ok(())
     }
 }

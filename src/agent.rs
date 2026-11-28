@@ -9,10 +9,11 @@ use tokio::sync::mpsc::{Receiver, Sender};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    budget::BudgetGuard,
     context::{Context, Message, MessageRole},
     event::{AgentEvent, AgentStatus},
     history::{History, HistoryMessage},
-    model::{CompletionRequest, Model},
+    model::{CallUsage, CompletionRequest, Model},
     react::{ReActAction, ReActTrait},
     runtime::{PermissionDecision, PermissionProfile},
     safety::{self, AutoMode},
@@ -39,17 +40,21 @@ const MAX_JUDGED_COMMAND: usize = 4_000;
 /// Maximum number of react iterations for one user request.
 const MAX_STEPS: usize = 12;
 
-// ============================================================================
-// Pricing
-// ============================================================================
-
-/// Cost per 1M tokens in USD.
-const INPUT_COST_PER_MILLION: f64 = 3.0;
-const OUTPUT_COST_PER_MILLION: f64 = 15.0;
-
-fn calculate_cost(prompt_tokens: u64, completion_tokens: u64) -> f64 {
-    (prompt_tokens as f64 / 1_000_000.0) * INPUT_COST_PER_MILLION
-        + (completion_tokens as f64 / 1_000_000.0) * OUTPUT_COST_PER_MILLION
+pub(crate) fn usage_event(call: CallUsage) -> AgentEvent {
+    let reported = call.usage.is_some();
+    let usage = call.usage.unwrap_or_default();
+    AgentEvent::Usage {
+        prompt_tokens: usage.prompt_tokens,
+        completion_tokens: usage.completion_tokens,
+        total_tokens: usage.total_tokens,
+        cost_usd: call.cost_usd.unwrap_or(0.0),
+        priced: call.cost_usd.is_some(),
+        cache_read_tokens: usage.cache_read_tokens,
+        cache_write_tokens: usage.cache_write_tokens,
+        provider: call.provider,
+        model: call.model,
+        reported,
+    }
 }
 
 fn checkpoint_now() -> u64 {
@@ -843,6 +848,7 @@ pub struct Agent<M, P> {
     history: History,
 
     checkpoint: Option<crate::tasks::TaskCheckpoint>,
+    budget: Option<BudgetGuard>,
     steering: Option<tokio::sync::mpsc::UnboundedReceiver<Steer>>,
     workspace_lease: Option<WorkspaceLease>,
     plan_only: bool,
@@ -886,6 +892,7 @@ where
             history,
 
             checkpoint: None,
+            budget: None,
             steering: None,
             workspace_lease: None,
             plan_only: false,
@@ -1064,7 +1071,43 @@ where
         self.finish(tx, cancel).await
     }
 
+    /// Report every model call made since the last report.
+    async fn emit_usage(&self, tx: &Sender<AgentEvent>) -> Result<()> {
+        for call in self.model.take_calls() {
+            let event = usage_event(call);
+            let warning = self
+                .budget
+                .as_ref()
+                .and_then(|budget| budget.observe(&event));
+            tx.send(event).await?;
+            if let Some(warning) = warning {
+                tx.send(AgentEvent::SystemMessage(warning)).await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_budget(&mut self, budget: BudgetGuard) {
+        self.budget = Some(budget);
+    }
+
+    /// Check limits before a model call. True means the run must pause.
+    async fn pause_for_budget(&self, tx: &Sender<AgentEvent>) -> Result<bool> {
+        self.emit_usage(tx).await?;
+        let reason = match &self.budget {
+            Some(budget) => budget.exceeded()?,
+            None => None,
+        };
+        let Some(reason) = reason else {
+            return Ok(false);
+        };
+        tx.send(AgentEvent::BudgetExceeded { reason }).await?;
+        Ok(true)
+    }
+
     async fn finish(&self, tx: &Sender<AgentEvent>, cancel: &CancellationToken) -> Result<()> {
+        // Listeners stop at Finished, so report calls that are still pending.
+        self.emit_usage(tx).await?;
         if cancel.is_cancelled() {
             tx.send(AgentEvent::Cancelled).await?;
         }
@@ -1217,7 +1260,10 @@ where
         guard_protocol: bool,
     ) -> Result<()> {
         match self.generate_answer(tx, cancel, guard_protocol).await {
-            Ok(response) if !cancel.is_cancelled() => self.store_assistant_response(&response)?,
+            // An empty answer means the run paused before the model call.
+            Ok(response) if !cancel.is_cancelled() && !response.is_empty() => {
+                self.store_assistant_response(&response)?
+            }
             Ok(_) => {}
 
             Err(error) => {
@@ -1239,6 +1285,9 @@ where
         })
         .await?;
         self.emit_context_usage(tx).await?;
+        if self.pause_for_budget(tx).await? {
+            return Ok(String::new());
+        }
         let mut messages = Vec::with_capacity(self.context.messages().len() + 1);
 
         messages.push(Message {
@@ -1292,17 +1341,7 @@ where
             response = safe_response;
         }
 
-        if let Some(usage) = self.model.usage() {
-            let cost = calculate_cost(usage.prompt_tokens, usage.completion_tokens);
-
-            tx.send(AgentEvent::Usage {
-                prompt_tokens: usage.prompt_tokens,
-                completion_tokens: usage.completion_tokens,
-                total_tokens: usage.total_tokens,
-                cost_usd: cost,
-            })
-            .await?;
-        }
+        self.emit_usage(tx).await?;
 
         let _elapsed = started.elapsed();
 
@@ -1432,6 +1471,11 @@ project structure, dependencies, or test results.
 
             self.take_steering(tx).await?;
 
+            if self.pause_for_budget(tx).await? {
+                self.interrupt_checkpoint();
+                return Ok(());
+            }
+
             // ------------------------------------------------------------
             // ReAct
             // ------------------------------------------------------------
@@ -1460,15 +1504,7 @@ project structure, dependencies, or test results.
 
             let _react_elapsed = action_started.elapsed();
 
-            if let Some(usage) = self.model.usage() {
-                tx.send(AgentEvent::Usage {
-                    prompt_tokens: usage.prompt_tokens,
-                    completion_tokens: usage.completion_tokens,
-                    total_tokens: usage.total_tokens,
-                    cost_usd: calculate_cost(usage.prompt_tokens, usage.completion_tokens),
-                })
-                .await?;
-            }
+            self.emit_usage(tx).await?;
 
             match action {
                 // --------------------------------------------------------
@@ -1774,7 +1810,7 @@ project structure, dependencies, or test results.
                 _ = cancel.cancelled() => {
                     tx.send(AgentEvent::ToolFinished {
                         name: name.to_owned(),
-                        duration_ms: started.elapsed().as_millis(),
+                        duration_ms: started.elapsed().as_millis() as u64,
                         failed: true,
                         diff: None,
                         output: None,
@@ -1800,7 +1836,7 @@ project structure, dependencies, or test results.
                 let message = format!("Failed to run tool\n{name}: {error}");
                 tx.send(AgentEvent::ToolFinished {
                     name: name.to_owned(),
-                    duration_ms: started.elapsed().as_millis(),
+                    duration_ms: started.elapsed().as_millis() as u64,
                     failed: true,
                     diff: None,
                     output: None,
@@ -1816,7 +1852,7 @@ project structure, dependencies, or test results.
         if cancel.is_cancelled() {
             tx.send(AgentEvent::ToolFinished {
                 name: name.to_owned(),
-                duration_ms: started.elapsed().as_millis(),
+                duration_ms: started.elapsed().as_millis() as u64,
                 failed: true,
                 diff: None,
                 output: None,
@@ -1827,7 +1863,7 @@ project structure, dependencies, or test results.
         }
         tx.send(AgentEvent::ToolFinished {
             name: name.to_owned(),
-            duration_ms: started.elapsed().as_millis(),
+            duration_ms: started.elapsed().as_millis() as u64,
             failed,
             diff: tool_diff,
             output: Some(crate::event::display_excerpt(&result)),
