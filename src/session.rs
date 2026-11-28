@@ -1248,6 +1248,9 @@ impl Session {
             // client shows progress from the tool events instead.
             AgentEvent::ThinkingContent(_) => self.absorb(),
 
+            // Only Teammate tasks have budgets, and the gateway handles those.
+            AgentEvent::BudgetExceeded { .. } => self.absorb(),
+
             AgentEvent::PlanGenerated(content) => {
                 self.push(MessageLine::new(MessageRole::Plan, content));
                 self.state.status = BUSY_STATUS.into();

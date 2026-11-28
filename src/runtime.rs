@@ -365,6 +365,15 @@ pub struct AgentConfiguration {
     /// Automatic replay remains disabled until external actions have durable
     /// idempotency cursors, regardless of this value.
     pub recover_interrupted_tasks: bool,
+    /// Spending limits. `None` means no limit. See `crate::budget`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daily_budget_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daily_token_budget: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_budget_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_token_budget: Option<u64>,
 }
 
 impl Default for AgentConfiguration {
@@ -385,6 +394,10 @@ impl Default for AgentConfiguration {
             permissions: PermissionProfile::default(),
             max_concurrent_tasks: 1,
             recover_interrupted_tasks: false,
+            daily_budget_usd: None,
+            daily_token_budget: None,
+            task_budget_usd: None,
+            task_token_budget: None,
         }
     }
 }
@@ -1012,6 +1025,7 @@ impl RuntimeStore {
         if name.is_empty() || name.len() > 120 {
             bail!("agent name must contain between 1 and 120 characters");
         }
+        crate::budget::validate(&configuration)?;
         if !(1..=8).contains(&configuration.max_concurrent_tasks) {
             bail!("max_concurrent_tasks must be between 1 and 8");
         }
@@ -1553,6 +1567,7 @@ impl RuntimeStore {
                 bail!("max_concurrent_tasks must be between 1 and 8");
             }
             validate_specialization(configuration.specialization.as_deref())?;
+            crate::budget::validate(&configuration)?;
             agent.configuration = configuration;
             agent.configuration_revision += 1;
         }
@@ -2509,8 +2524,11 @@ impl RuntimeStore {
             .optional()?
             .ok_or_else(|| anyhow!("task not found: {task_id}"))?;
         let task_status: TaskStatus = serde_json::from_str(&task.0)?;
-        if !matches!(task_status, TaskStatus::Failed | TaskStatus::Interrupted) {
-            bail!("tool actions can only be reconciled for failed or interrupted tasks");
+        if !matches!(
+            task_status,
+            TaskStatus::Failed | TaskStatus::Interrupted | TaskStatus::Paused
+        ) {
+            bail!("tool actions can only be reconciled for failed, interrupted or paused tasks");
         }
         let active: i64 = transaction.query_row(
             "SELECT COUNT(*) FROM task_actions WHERE task_id=?1 AND status='started'",

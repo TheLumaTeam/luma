@@ -38,6 +38,8 @@ pub struct UsageSummary {
     /// Since local midnight.
     pub today: UsageTotals,
     pub all_time: UsageTotals,
+    /// Why queued work is waiting for the daily budget to reset.
+    pub blocked: Option<String>,
     /// The most recently active tasks first.
     pub tasks: Vec<TaskUsage>,
 }
@@ -53,7 +55,62 @@ pub fn start_of_today() -> i64 {
         .map_or_else(|| now.timestamp() - 24 * 60 * 60, |start| start.timestamp())
 }
 
+impl UsageTotals {
+    /// The totals of one `Usage` event.
+    pub fn of(event: &AgentEvent) -> Option<Self> {
+        let AgentEvent::Usage {
+            prompt_tokens,
+            completion_tokens,
+            total_tokens,
+            cost_usd,
+            priced,
+            cache_read_tokens,
+            cache_write_tokens,
+            reported,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        Some(Self {
+            calls: 1,
+            prompt_tokens: *prompt_tokens,
+            completion_tokens: *completion_tokens,
+            total_tokens: *total_tokens,
+            cache_read_tokens: *cache_read_tokens,
+            cache_write_tokens: *cache_write_tokens,
+            cost_usd_micros: if *priced {
+                (cost_usd * 1_000_000.0).round() as u64
+            } else {
+                0
+            },
+            unpriced_calls: u64::from(!priced),
+            unreported_calls: u64::from(!reported),
+        })
+    }
+
+    pub fn add(&mut self, other: &Self) {
+        self.calls += other.calls;
+        self.prompt_tokens += other.prompt_tokens;
+        self.completion_tokens += other.completion_tokens;
+        self.total_tokens += other.total_tokens;
+        self.cache_read_tokens += other.cache_read_tokens;
+        self.cache_write_tokens += other.cache_write_tokens;
+        self.cost_usd_micros += other.cost_usd_micros;
+        self.unpriced_calls += other.unpriced_calls;
+        self.unreported_calls += other.unreported_calls;
+    }
+}
+
 impl RuntimeStore {
+    pub fn last_usage_record(&self) -> Result<i64> {
+        Ok(self
+            .db()?
+            .query_row("SELECT COALESCE(MAX(id),0) FROM usage_records", [], |row| {
+                row.get(0)
+            })?)
+    }
+
     pub fn usage_summary(&self, agent_id: &str) -> Result<UsageSummary> {
         let task_ids = {
             let db = self.db()?;
@@ -69,6 +126,7 @@ impl RuntimeStore {
         Ok(UsageSummary {
             today: self.usage_totals(agent_id, None, Some(start_of_today()))?,
             all_time: self.usage_totals(agent_id, None, None)?,
+            blocked: self.daily_budget_block(agent_id)?,
             tasks: task_ids
                 .into_iter()
                 .map(|task_id| {
@@ -125,9 +183,20 @@ impl RuntimeStore {
         task_id: Option<&str>,
         since: Option<i64>,
     ) -> Result<UsageTotals> {
+        self.usage_totals_without(agent_id, task_id, since, None)
+    }
+
+    /// `usage_totals`, leaving out one task's records above a record ID.
+    pub fn usage_totals_without(
+        &self,
+        agent_id: &str,
+        task_id: Option<&str>,
+        since: Option<i64>,
+        without: Option<(&str, i64)>,
+    ) -> Result<UsageTotals> {
         Ok(self.db()?.query_row(
-            "SELECT COUNT(*),TOTAL(prompt_tokens),TOTAL(completion_tokens),TOTAL(total_tokens),TOTAL(cache_read_tokens),TOTAL(cache_write_tokens),TOTAL(cost_usd_micros),TOTAL(cost_usd_micros IS NULL),TOTAL(reported=0) FROM usage_records WHERE agent_id=?1 AND (?2 IS NULL OR task_id=?2) AND (?3 IS NULL OR created_at>=?3)",
-            params![agent_id, task_id, since],
+            "SELECT COUNT(*),TOTAL(prompt_tokens),TOTAL(completion_tokens),TOTAL(total_tokens),TOTAL(cache_read_tokens),TOTAL(cache_write_tokens),TOTAL(cost_usd_micros),TOTAL(cost_usd_micros IS NULL),TOTAL(reported=0) FROM usage_records WHERE agent_id=?1 AND (?2 IS NULL OR task_id=?2) AND (?3 IS NULL OR created_at>=?3) AND (?4 IS NULL OR NOT (task_id=?4 AND id>?5))",
+            params![agent_id, task_id, since, without.map(|(task, _)| task), without.map(|(_, id)| id)],
             |row| {
                 // TOTAL yields a float, and zero rather than NULL for no rows.
                 let sum = |index| row.get::<_, f64>(index).map(|value| value as u64);

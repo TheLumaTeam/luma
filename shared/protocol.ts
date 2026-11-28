@@ -209,6 +209,8 @@ export type UsageSummary = {
   /** Since local midnight. */
   today: UsageTotals;
   all_time: UsageTotals;
+  /** Why queued work is waiting for the daily budget to reset. */
+  blocked?: string | null;
   tasks: Array<{ task_id: string; totals: UsageTotals }>;
 };
 
@@ -227,6 +229,11 @@ export type AgentConfiguration = {
   network_access?: boolean | null;
   permissions: PermissionProfile;
   max_concurrent_tasks: number;
+  /** Spending limits; omitted means no limit. Older cores ignore them. */
+  daily_budget_usd?: number | null;
+  daily_token_budget?: number | null;
+  task_budget_usd?: number | null;
+  task_token_budget?: number | null;
   recover_interrupted_tasks: boolean;
 };
 
@@ -461,6 +468,7 @@ export type AgentEvent =
   | { type: "QuestionRequired"; data: { question_id: string; prompt: string; choices: string[] } }
   | { type: "SystemMessage"; data: string }
   | { type: "Error"; data: string }
+  | { type: "BudgetExceeded"; data: { reason: string } }
   | { type: "Usage"; data: { prompt_tokens: number; completion_tokens: number; total_tokens: number; cost_usd: number; priced?: boolean; cache_read_tokens?: number; cache_write_tokens?: number; provider?: string; model?: string; reported?: boolean } }
   | { type: "Finished" }
   | { type: "ToolProgress"; data: { name: string; output: string; progress_percent: number | null } }
@@ -632,6 +640,8 @@ function isAgentEvent(value: unknown): value is AgentEvent {
         && (data.diff === undefined || data.diff === null || isString(data.diff))
         && (data.output === undefined || data.output === null || isString(data.output))
         && (data.error === undefined || data.error === null || isString(data.error));
+    case "BudgetExceeded":
+      return isRecord(data) && isString(data.reason);
     case "Usage":
       return isRecord(data) && isNumber(data.prompt_tokens)
         && isNumber(data.completion_tokens) && isNumber(data.total_tokens)

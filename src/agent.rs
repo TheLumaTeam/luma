@@ -9,6 +9,7 @@ use tokio::sync::mpsc::{Receiver, Sender};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    budget::BudgetGuard,
     context::{Context, Message, MessageRole},
     event::{AgentEvent, AgentStatus},
     history::{History, HistoryMessage},
@@ -847,6 +848,7 @@ pub struct Agent<M, P> {
     history: History,
 
     checkpoint: Option<crate::tasks::TaskCheckpoint>,
+    budget: Option<BudgetGuard>,
     steering: Option<tokio::sync::mpsc::UnboundedReceiver<Steer>>,
     workspace_lease: Option<WorkspaceLease>,
     plan_only: bool,
@@ -890,6 +892,7 @@ where
             history,
 
             checkpoint: None,
+            budget: None,
             steering: None,
             workspace_lease: None,
             plan_only: false,
@@ -1071,9 +1074,35 @@ where
     /// Report every model call made since the last report.
     async fn emit_usage(&self, tx: &Sender<AgentEvent>) -> Result<()> {
         for call in self.model.take_calls() {
-            tx.send(usage_event(call)).await?;
+            let event = usage_event(call);
+            let warning = self
+                .budget
+                .as_ref()
+                .and_then(|budget| budget.observe(&event));
+            tx.send(event).await?;
+            if let Some(warning) = warning {
+                tx.send(AgentEvent::SystemMessage(warning)).await?;
+            }
         }
         Ok(())
+    }
+
+    pub fn set_budget(&mut self, budget: BudgetGuard) {
+        self.budget = Some(budget);
+    }
+
+    /// Check limits before a model call. True means the run must pause.
+    async fn pause_for_budget(&self, tx: &Sender<AgentEvent>) -> Result<bool> {
+        self.emit_usage(tx).await?;
+        let reason = match &self.budget {
+            Some(budget) => budget.exceeded()?,
+            None => None,
+        };
+        let Some(reason) = reason else {
+            return Ok(false);
+        };
+        tx.send(AgentEvent::BudgetExceeded { reason }).await?;
+        Ok(true)
     }
 
     async fn finish(&self, tx: &Sender<AgentEvent>, cancel: &CancellationToken) -> Result<()> {
@@ -1231,7 +1260,10 @@ where
         guard_protocol: bool,
     ) -> Result<()> {
         match self.generate_answer(tx, cancel, guard_protocol).await {
-            Ok(response) if !cancel.is_cancelled() => self.store_assistant_response(&response)?,
+            // An empty answer means the run paused before the model call.
+            Ok(response) if !cancel.is_cancelled() && !response.is_empty() => {
+                self.store_assistant_response(&response)?
+            }
             Ok(_) => {}
 
             Err(error) => {
@@ -1253,6 +1285,9 @@ where
         })
         .await?;
         self.emit_context_usage(tx).await?;
+        if self.pause_for_budget(tx).await? {
+            return Ok(String::new());
+        }
         let mut messages = Vec::with_capacity(self.context.messages().len() + 1);
 
         messages.push(Message {
@@ -1435,6 +1470,11 @@ project structure, dependencies, or test results.
             }
 
             self.take_steering(tx).await?;
+
+            if self.pause_for_budget(tx).await? {
+                self.interrupt_checkpoint();
+                return Ok(());
+            }
 
             // ------------------------------------------------------------
             // ReAct

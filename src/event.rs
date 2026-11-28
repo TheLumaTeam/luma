@@ -70,6 +70,11 @@ pub enum AgentEvent {
     /// The active request was cancelled by the user.
     Cancelled,
 
+    /// A spending limit stopped the run before its next model call.
+    BudgetExceeded {
+        reason: String,
+    },
+
     Usage {
         prompt_tokens: u64,
         completion_tokens: u64,
