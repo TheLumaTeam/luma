@@ -2,7 +2,7 @@ import { measureElement, useInput, useStdin, useStdout } from "ink";
 import type { DOMElement } from "ink";
 import { useEffect, useRef } from "react";
 
-import { MOUSE_DISABLE, MOUSE_ENABLE, parseMouseInput } from "./mouseEvents";
+import { MOUSE_DISABLE, MOUSE_ENABLE, parseMouseInput, screenOrigin } from "./mouseEvents";
 import type { TerminalMouseEvent } from "./mouseEvents";
 
 export type { TerminalMouseEvent };
@@ -11,6 +11,16 @@ type MouseHandler = (
   event: TerminalMouseEvent,
   contains: (element: DOMElement | null) => boolean,
 ) => void;
+
+/**
+ * The whole of Ink's output. Screen positions are relative to it, whichever
+ * part of the tree is listening.
+ */
+function outputOf(element: DOMElement): DOMElement {
+  let node = element;
+  while (node.parentNode) node = node.parentNode;
+  return node;
+}
 
 let mouseModeUsers = 0;
 let disableOnExit: (() => void) | null = null;
@@ -56,7 +66,7 @@ export function useTerminalMouse(
   useEffect(() => {
     // Re-query after mount, resize, or entering the alternate screen buffer.
     if (root.current && stdout.isTTY) {
-      const { width, height } = measureElement(root.current);
+      const { width, height } = measureElement(outputOf(root.current));
       const layout = `${width}:${height}:${stdout.columns}:${stdout.rows}`;
       if (requestedLayout.current === layout) return;
       requestedLayout.current = layout;
@@ -67,11 +77,12 @@ export function useTerminalMouse(
   useInput((input) => {
     const cursor = /^\u001B?\[(\d+);(\d+)R$/.exec(input);
     if (cursor) {
-      const height = root.current ? measureElement(root.current).height : 0;
-      originRow.current =
-        stdout.isTTY && height >= stdout.rows
-          ? 0
-          : Math.max(0, Number(cursor[1]) - height - 1);
+      if (root.current)
+        originRow.current = screenOrigin(
+          Number(cursor[1]),
+          measureElement(outputOf(root.current)).height,
+          stdout.isTTY ? stdout.rows : Number.POSITIVE_INFINITY,
+        );
       return;
     }
 

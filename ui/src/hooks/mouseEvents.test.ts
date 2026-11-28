@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { isTerminalControlInput } from "./isTerminalControlInput";
-import { MOUSE_DISABLE, MOUSE_ENABLE, parseMouseInput } from "./mouseEvents";
+import { MOUSE_DISABLE, MOUSE_ENABLE, parseMouseInput, screenOrigin } from "./mouseEvents";
 
 describe("parseMouseInput", () => {
   test("reads a left press with 0-based coordinates", () => {
@@ -58,4 +58,18 @@ test("every handler that inserts typed text drops terminal reports first", async
     if (guards < handlers) missing.push(file);
   }
   expect(missing).toEqual([]);
+});
+
+describe("screenOrigin", () => {
+  // `cursorRow` is 1-based, as the terminal reports it.
+  test("is the row above the cursor by the height of the output", () => {
+    expect(screenOrigin(20, 5, 30)).toBe(14);
+    expect(screenOrigin(3, 5, 30)).toBe(0);
+  });
+  test("is the top when the output exactly fills the screen", () => {
+    expect(screenOrigin(30, 30, 30)).toBe(0);
+  });
+  test("is above the screen when the output has scrolled past it", () => {
+    expect(screenOrigin(30, 42, 30)).toBe(-12);
+  });
 });

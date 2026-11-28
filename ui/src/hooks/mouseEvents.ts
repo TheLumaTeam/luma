@@ -38,3 +38,12 @@ export function parseMouseInput(input: string): TerminalMouseEvent | null {
     wheelDirection: wheel ? ((code & 1) === 0 ? "up" : "down") : null,
   };
 }
+
+/**
+ * The terminal row on which Ink's output starts, given where the cursor sits
+ * just after it. Negative once the output is taller than the screen.
+ */
+export function screenOrigin(cursorRow: number, height: number, rows: number): number {
+  if (height >= rows) return rows - height;
+  return Math.max(0, cursorRow - height - 1);
+}
