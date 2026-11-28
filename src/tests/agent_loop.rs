@@ -94,18 +94,6 @@ async fn run_agent_once(
     let (_question_tx, question_rx) = mpsc::channel::<QuestionAnswer>(4);
     let cancel = CancellationToken::new();
 
-    // Feed queued confirmations (auto-answer any confirmation request).
-    tokio::spawn(async move {
-        for confirmation in confirmations {
-            // Wait until the agent actually asks, then answer.
-            if confirmation_tx.send(confirmation).await.is_err() {
-                break;
-            }
-        }
-        // Keep the sender alive so the channel never closes prematurely.
-        std::future::pending::<()>().await;
-    });
-
     let agent_cancel = cancel.clone();
     let handle = tokio::spawn(async move {
         agent
@@ -122,12 +110,19 @@ async fn run_agent_once(
 
     input_tx.send(user_input.to_string()).await.unwrap();
 
-    // Collect events until Finished (or a safety timeout).
+    // Collect events until Finished (or a safety timeout), answering each
+    // approval request only once the agent has asked.
+    let mut confirmations = confirmations.into_iter();
     let mut events = Vec::new();
     let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(10);
     loop {
         match tokio::time::timeout_at(deadline, event_rx.recv()).await {
             Ok(Some(event)) => {
+                if matches!(event, AgentEvent::ConfirmationRequired { .. })
+                    && let Some(confirmation) = confirmations.next()
+                {
+                    confirmation_tx.send(confirmation).await.unwrap();
+                }
                 let is_finished = matches!(event, AgentEvent::Finished);
                 events.push(event);
                 if is_finished {
@@ -969,6 +964,167 @@ async fn test_confirmation_denied_skips_tool() {
 
         let content = std::fs::read_to_string(dir.join("keep.rs")).unwrap();
         assert_eq!(content, "original", "file changed despite denial");
+    })
+    .await;
+}
+
+/// A live agent whose approval requests the test answers by hand.
+struct ApprovalRig {
+    model: MockModel,
+    events: mpsc::Receiver<AgentEvent>,
+    input: mpsc::Sender<String>,
+    confirm: mpsc::Sender<Confirmation>,
+    cancel: crate::session::RequestCancellation,
+    _questions: mpsc::Sender<QuestionAnswer>,
+    _worker: tokio::task::JoinHandle<anyhow::Result<()>>,
+}
+
+fn approval_rig(responses: Vec<serde_json::Value>) -> ApprovalRig {
+    let mut tools = ToolRegistry::new();
+    tools.register(RunCommand);
+    tools.register(PatchFile);
+    let model = MockModel::new(responses.iter().map(ToString::to_string).collect());
+    let react = crate::react::ReAct::new(model.clone(), &tools);
+    let mut agent = Agent::new(
+        model.clone(),
+        react,
+        tools,
+        History::default(),
+        String::new(),
+    );
+    agent.set_force_react(true);
+    let (event_tx, events) = mpsc::channel(64);
+    let (input, input_rx) = mpsc::channel(2);
+    let (confirm, confirmation_rx) = mpsc::channel(8);
+    let (questions, question_rx) = mpsc::channel(1);
+    let shutdown = CancellationToken::new();
+    let cancel = crate::session::RequestCancellation::new(shutdown.clone());
+    let agent_cancel = cancel.clone();
+    let worker = tokio::spawn(async move {
+        agent
+            .run(
+                input_rx,
+                event_tx,
+                shutdown,
+                agent_cancel,
+                confirmation_rx,
+                question_rx,
+            )
+            .await
+    });
+    ApprovalRig {
+        model,
+        events,
+        input,
+        confirm,
+        cancel,
+        _questions: questions,
+        _worker: worker,
+    }
+}
+
+impl ApprovalRig {
+    async fn wait_for(&mut self, wanted: impl Fn(&AgentEvent) -> bool) {
+        loop {
+            let event =
+                tokio::time::timeout(std::time::Duration::from_secs(10), self.events.recv())
+                    .await
+                    .expect("agent went quiet")
+                    .expect("agent stopped");
+            if wanted(&event) {
+                return;
+            }
+        }
+    }
+
+    async fn wait_for_approval(&mut self) {
+        self.wait_for(|event| matches!(event, AgentEvent::ConfirmationRequired { .. }))
+            .await;
+    }
+
+    async fn wait_for_finish(&mut self) {
+        self.wait_for(|event| matches!(event, AgentEvent::Finished))
+            .await;
+    }
+
+    /// Whether any request the model has received records that `what` was
+    /// refused.
+    fn model_was_told_not_approved(&self, what: &str) -> bool {
+        self.model.requests().iter().flatten().any(|message| {
+            message.role == crate::context::MessageRole::Observation
+                && message.content.contains(&format!("Not approved: {what}"))
+        })
+    }
+}
+
+fn tool_call(name: &str, input: &str) -> serde_json::Value {
+    serde_json::json!({"type":"tool","name":name,"input":input})
+}
+
+fn done() -> serde_json::Value {
+    serde_json::json!({"type":"answer","content":"Done."})
+}
+
+#[tokio::test]
+async fn denied_edit_is_remembered() {
+    in_temp_dir(|dir| async move {
+        std::fs::write(dir.join("keep.rs"), "original").unwrap();
+        let input = serde_json::json!({"path":"keep.rs","old":"original","new":"changed"});
+        let mut rig = approval_rig(vec![tool_call("patch_file", &input.to_string()), done()]);
+        rig.input.send("Edit it.".into()).await.unwrap();
+        rig.wait_for_approval().await;
+        rig.confirm.send(Confirmation::Deny).await.unwrap();
+        rig.wait_for_finish().await;
+
+        assert!(rig.model_was_told_not_approved("keep.rs was not run"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("keep.rs")).unwrap(),
+            "original"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn denied_command_is_remembered() {
+    in_temp_dir(|_dir| async move {
+        let mut rig = approval_rig(vec![tool_call("run_command", "touch refused.txt"), done()]);
+        rig.input.send("Run it.".into()).await.unwrap();
+        rig.wait_for_approval().await;
+        rig.confirm.send(Confirmation::Deny).await.unwrap();
+        rig.wait_for_finish().await;
+
+        assert!(rig.model_was_told_not_approved("run_command → touch refused.txt was not run"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn reject_then_cancel_is_remembered_and_does_not_answer_the_next_request() {
+    in_temp_dir(|dir| async move {
+        let mut rig = approval_rig(vec![
+            tool_call("run_command", "touch first.txt"),
+            tool_call("run_command", "touch second.txt"),
+            done(),
+        ]);
+        rig.input.send("Run the first.".into()).await.unwrap();
+        rig.wait_for_approval().await;
+        // Both are ready before the agent is polled again.
+        rig.confirm.try_send(Confirmation::Deny).unwrap();
+        rig.cancel.cancel();
+        rig.wait_for_finish().await;
+
+        // A new request gets a new token, as the session does.
+        rig.cancel.reset();
+        rig.input.send("Run the second.".into()).await.unwrap();
+        rig.wait_for_approval().await;
+
+        assert!(rig.model_was_told_not_approved("run_command → touch first.txt was not run"));
+        // The second request is still waiting: no stale answer skipped it.
+        let next =
+            tokio::time::timeout(std::time::Duration::from_millis(200), rig.events.recv()).await;
+        assert!(next.is_err(), "the next approval was answered: {next:?}");
+        assert!(!dir.join("second.txt").exists());
     })
     .await;
 }

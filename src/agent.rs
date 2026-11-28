@@ -973,6 +973,9 @@ pub enum Confirmation {
     Deny,
 }
 
+const USER_DENIED: &str = "The user did not allow it.";
+const POLICY_DENIED_EDIT: &str = "The permission policy denied this operation.";
+
 /// How a run asks its supervisor for the right to change files.
 struct WorkspaceLease {
     /// Each grant says whether the workspace changed since the run started.
@@ -1899,16 +1902,24 @@ project structure, dependencies, or test results.
             if name == "patch_file" {
                 tool_diff = Some(diff.clone());
             }
-            tx.send(AgentEvent::ChangePreview { path, diff }).await?;
+            tx.send(AgentEvent::ChangePreview {
+                path: path.clone(),
+                diff,
+            })
+            .await?;
             let allowed = match self.permission_profile.decide(name, true) {
                 PermissionDecision::Allow => true,
-                PermissionDecision::Deny => false,
+                PermissionDecision::Deny => {
+                    self.record_not_approved(name, &path, POLICY_DENIED_EDIT);
+                    return Ok(());
+                }
                 PermissionDecision::RequireApproval => {
                     self.request_confirmation(name, input, tx, cancel, confirmation_rx)
                         .await?
                 }
             };
             if !allowed {
+                self.record_not_approved(name, &path, USER_DENIED);
                 return Ok(());
             }
         } else {
@@ -1944,6 +1955,7 @@ project structure, dependencies, or test results.
                             .request_confirmation(name, &display, tx, cancel, confirmation_rx)
                             .await?
                     {
+                        self.record_not_approved(name, &display, USER_DENIED);
                         return Ok(());
                     }
                 }
@@ -2043,6 +2055,12 @@ project structure, dependencies, or test results.
         }
         self.save_checkpoint();
         Ok(())
+    }
+
+    /// Tells later turns that an action was refused, so the model neither
+    /// assumes it ran nor simply tries it again.
+    fn record_not_approved(&mut self, tool: &str, what: &str, why: &str) {
+        self.record_observation(tool, &format!("Not approved: {what} was not run. {why}"));
     }
 
     fn record_observation(&mut self, tool: &str, result: &str) {
@@ -2187,6 +2205,11 @@ project structure, dependencies, or test results.
         cancel: &CancellationToken,
         confirmation_rx: &mut Receiver<Confirmation>,
     ) -> Result<bool> {
+        // A rejection that lost the race with its own cancellation is still
+        // queued. Nothing can have answered this request yet, because it has
+        // not been announced.
+        while confirmation_rx.try_recv().is_ok() {}
+
         tx.send(AgentEvent::ConfirmationRequired {
             name: name.to_owned(),
             input: input.to_owned(),
@@ -2194,6 +2217,10 @@ project structure, dependencies, or test results.
         .await?;
 
         let confirmation = tokio::select! {
+            // A cancelled request is never allowed to run, even if an approval
+            // arrived at the same moment.
+            biased;
+
             _ = cancel.cancelled() => {
                 return Ok(false);
             }
