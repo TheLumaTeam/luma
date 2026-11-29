@@ -12,3 +12,8 @@ dist/
 graphify-out/
 .audit*.png
 
+
+# Tauri desktop shell
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+desktop/dist-tauri/

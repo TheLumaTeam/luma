@@ -1,0 +1,19 @@
+{
+  "productName": "Luma",
+  "mainBinaryName": "Luma",
+  "version": "../package.json",
+  "identifier": "com.thelumateam.luma",
+  "build": {
+    "beforeDevCommand": "npm run tauri:renderer:dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm run tauri:renderer:build",
+    "frontendDist": "../dist-tauri"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": { "active": true, "targets": ["app"], "icon": ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"] }
+}
