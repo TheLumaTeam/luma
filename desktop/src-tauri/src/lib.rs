@@ -1,6 +1,12 @@
+pub mod allowlist;
+pub mod core;
 pub mod paths;
 
-use tauri::{WebviewUrl, WebviewWindowBuilder};
+use crate::core::{Config, Core};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::process::Command;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
 
 /// Node's platform names, which the interface already understands.
 const PLATFORM: &str = if cfg!(target_os = "macos") {
@@ -11,9 +17,90 @@ const PLATFORM: &str = if cfg!(target_os = "macos") {
     "linux"
 };
 
+/// `LUMA_BINARY`, then the installed Core (packaged apps), then the bundled or
+/// locally built one.
+fn core_binary(app: &AppHandle) -> PathBuf {
+    if let Some(path) = std::env::var_os("LUMA_BINARY") {
+        return path.into();
+    }
+    let name = if cfg!(windows) {
+        "luma-core.exe"
+    } else {
+        "luma-core"
+    };
+    if tauri::is_dev() {
+        let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        return ["debug", "release"]
+            .into_iter()
+            .map(|profile| target.join(profile).join(name))
+            .find(|candidate| candidate.is_file())
+            .unwrap_or_else(|| name.into());
+    }
+    let record = paths::read_install_record(&paths::core_dir());
+    let home = dirs::home_dir().unwrap_or_default();
+    paths::find_installed_core(&record, &home).unwrap_or_else(|| {
+        app.path()
+            .resource_dir()
+            .map(|resources| resources.join(name))
+            .unwrap_or_else(|_| name.into())
+    })
+}
+
+/// Runs blocking Core work away from the interface thread.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn core_status(core: State<'_, Core>) -> Value {
+    serde_json::json!({ "connected": core.connected() })
+}
+
+#[tauri::command]
+async fn core_retry(core: State<'_, Core>) -> Result<(), String> {
+    let core = core.inner().clone();
+    blocking(move || core.retry()).await
+}
+
+#[tauri::command]
+fn core_send(core: State<'_, Core>, message: Value) -> Result<(), String> {
+    core.send(message)
+}
+
+#[tauri::command]
+async fn core_request(core: State<'_, Core>, message: Value) -> Result<Value, String> {
+    let core = core.inner().clone();
+    blocking(move || core.request(message)).await
+}
+
 pub fn run() {
     tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            core_status,
+            core_retry,
+            core_send,
+            core_request
+        ])
         .setup(|app| {
+            let handle = app.handle().clone();
+            let spawning = handle.clone();
+            let config = Config::new(move || {
+                let mut command = Command::new(core_binary(&spawning));
+                command.arg("desktop-server").env(
+                    "LUMA_TITLEBAR_STATUS_FILE",
+                    paths::core_dir().join("titlebar-status.json"),
+                );
+                command
+            });
+            let core = Core::new(config, move |event: &Value| {
+                let _ = handle.emit("luma:event", event);
+            });
+            app.manage(core.clone());
+            core.start();
             WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("Luma")
                 .inner_size(1280.0, 820.0)
@@ -23,6 +110,11 @@ pub fn run() {
                 .build()?;
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("failed to run Luma Desktop");
+        .build(tauri::generate_context!())
+        .expect("failed to build Luma Desktop")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                app.state::<Core>().stop();
+            }
+        });
 }
