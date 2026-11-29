@@ -2222,8 +2222,16 @@ impl RuntimeStore {
             params![id, title, updated_at],
         )?;
         drop(db);
-        self.get_task(&task.id)?
-            .ok_or_else(|| anyhow!("task disappeared after rename: {id}"))
+        let renamed = self
+            .get_task(&task.id)?
+            .ok_or_else(|| anyhow!("task disappeared after rename: {id}"))?;
+        self.append_event(
+            Some(&renamed.agent_id),
+            Some(id),
+            "task.renamed",
+            serde_json::to_value(&renamed)?,
+        )?;
+        Ok(renamed)
     }
 
     pub fn delete_task(&self, id: &str) -> Result<bool> {

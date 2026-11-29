@@ -785,9 +785,9 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
     result
 }
 
-async fn generate_task_title(
+async fn generate_task_title<M: Model>(
     store: &RuntimeStore,
-    model: &DynamicModel,
+    model: &M,
     original_task: &crate::runtime::TaskRecord,
     response: &str,
     cancel: &CancellationToken,
@@ -803,7 +803,11 @@ async fn generate_task_title(
         .chars()
         .take(100)
         .collect();
-    if current.title != fallback_title || current.status != TaskStatus::Running {
+    let awaits_title = |task: &TaskRecord| {
+        task.title == fallback_title
+            && matches!(task.status, TaskStatus::Running | TaskStatus::Completed)
+    };
+    if !awaits_title(&current) {
         return Ok(());
     }
     if response.trim().is_empty() {
@@ -847,7 +851,7 @@ async fn generate_task_title(
         let Some(latest) = store.get_task(&original_task.id)? else {
             return Ok(());
         };
-        if latest.title != fallback_title || latest.status != TaskStatus::Running {
+        if !awaits_title(&latest) {
             return Ok(());
         }
         store.rename_task(&original_task.id, &title)?;
@@ -1137,6 +1141,8 @@ impl RuntimeSupervisor {
         let mut pending_approval_id: Option<String> = None;
         let mut pending_approval_tool: Option<String> = None;
         let mut budget_pause: Option<String> = None;
+        // Set once the task's completion is saved, ahead of the worker's exit.
+        let mut completed = false;
         let mut active_actions: HashMap<String, Vec<String>> = HashMap::new();
         let lease_key = workspace
             .canonicalize()
@@ -1291,6 +1297,19 @@ impl RuntimeSupervisor {
                                 if !matches!(event, AgentEvent::PlanGenerated(_)) {
                                     let _ = self.store.append_event(Some(&agent.id), Some(task_id), "task.agent_event", serde_json::to_value(&event)?);
                                 }
+                                // The reply is done, but the worker still makes a
+                                // model call to title the chat. Don't keep the task
+                                // running for that.
+                                if matches!(event, AgentEvent::Finished)
+                                    && terminal_status == TaskStatus::Completed
+                                    && budget_pause.is_none()
+                                {
+                                    self.store.mark_unfinished_task_actions_uncertain(task_id)?;
+                                    completed = self
+                                        .store
+                                        .transition_task(task_id, TaskStatus::Completed, None, None)
+                                        .is_ok();
+                                }
                             }
                     }
                     line.clear();
@@ -1322,6 +1341,10 @@ impl RuntimeSupervisor {
         {
             terminal_status = TaskStatus::Paused;
             failure = Some(reason);
+        }
+        // Repeating a completion would notify the user twice.
+        if completed {
+            return Ok(());
         }
         self.store.mark_unfinished_task_actions_uncertain(task_id)?;
         let _ = self
@@ -1511,8 +1534,49 @@ use std::path::PathBuf;
 
 #[cfg(test)]
 mod tests {
-    use super::{WorkerOutput, identity_context, specialization_guidance};
-    use crate::runtime::{AgentConfiguration, AgentKind, RuntimeStore};
+    use super::{WorkerOutput, generate_task_title, identity_context, specialization_guidance};
+    use crate::model::{CompletionRequest, Model, ModelStream};
+    use crate::runtime::{AgentConfiguration, AgentKind, RuntimeStore, TaskStatus};
+    use tokio_util::sync::CancellationToken;
+
+    struct Titler;
+
+    #[async_trait::async_trait]
+    impl Model for Titler {
+        async fn stream(&self, _request: CompletionRequest) -> anyhow::Result<ModelStream> {
+            let reply = Ok("A short greeting".to_owned());
+            Ok(Box::pin(futures_util::stream::iter([reply])))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_completed_task_still_gets_a_title_and_announces_it() {
+        let store = RuntimeStore::open_in_memory_for_tests();
+        let agent = store
+            .create_agent(
+                "Ada",
+                None,
+                AgentKind::Teammates,
+                AgentConfiguration::default(),
+            )
+            .unwrap();
+        let task = store
+            .create_task(&agent.id, "hi", None, None, false, None)
+            .unwrap();
+        for status in [TaskStatus::Running, TaskStatus::Completed] {
+            store.transition_task(&task.id, status, None, None).unwrap();
+        }
+
+        generate_task_title(&store, &Titler, &task, "Hello.", &CancellationToken::new())
+            .await
+            .unwrap();
+
+        let renamed = store.get_task(&task.id).unwrap().unwrap();
+        assert_eq!(renamed.title, "A short greeting");
+        // Clients reload on events, and nothing else follows completion.
+        let events = store.events_since(0, 100).unwrap();
+        assert_eq!(events.last().unwrap().event_type, "task.renamed");
+    }
 
     #[test]
     fn identity_names_the_teammate_its_coworkers_and_open_work() {
