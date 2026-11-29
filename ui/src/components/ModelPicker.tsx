@@ -5,7 +5,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { SupportedModel, SupportedProvider } from "../protocol";
 import { theme } from "../theme";
 import { useTerminalMouse } from "../hooks/useTerminalMouse";
-import { usePulseColor } from "../hooks/usePulseColor";
+import { isTerminalControlInput } from "../hooks/isTerminalControlInput";
+import { ChoiceList } from "./ui/ChoiceList";
+import type { Choice } from "./ui/choices";
+import { KeyHints } from "./ui/KeyHints";
+import { SearchLine } from "./ui/SearchLine";
 
 type Props = {
   providers: SupportedProvider[];
@@ -53,105 +57,91 @@ export function ModelPicker({
   const [pendingProvider, setPendingProvider] =
     useState<SupportedProvider | null>(null);
   const [search, setSearch] = useState("");
-  const selectedColor = usePulseColor(!loading, theme.accent, "#c0cee2");
   const rootElement = useRef<DOMElement>(null);
-  const entryElements = useRef<Array<DOMElement | null>>([]);
   const saveChoiceElement = useRef<DOMElement>(null);
 
-  const entries = useMemo(() => {
+  const { entries, notice } = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    const matches = (text: string) => text.toLowerCase().includes(needle);
+    type Entry = Choice & { provider?: SupportedProvider; model?: string };
     if (stage === "providers") {
-      return [
-        ...providers
-          .filter((provider) => provider.id !== "custom-openai")
-          .map((provider) => ({
-            label: `${provider.name} — ${provider.description}`,
-            provider,
-          })),
-        { label: "Custom provider...", provider: null },
-      ];
+      const found = providers.filter(
+        (provider) =>
+          provider.id !== "custom-openai" &&
+          matches(`${provider.id} ${provider.name} ${provider.description}`),
+      );
+      return {
+        entries: [
+          ...found.map(
+            (provider): Entry => ({
+              id: provider.id,
+              label: provider.name,
+              note: provider.description,
+              provider,
+            }),
+          ),
+          { id: "__custom", label: "Custom provider" } as Entry,
+        ],
+        notice: needle && found.length === 0 ? "No providers match this search." : null,
+      };
     }
-
-    const matchingModels = models.filter((item) =>
-      `${item.id} ${item.name} ${item.description ?? ""}`
-        .toLowerCase()
-        .includes(search.toLowerCase()),
+    const found = models.filter((item) =>
+      matches(`${item.id} ${item.name} ${item.description ?? ""}`),
     );
-    const emptyMessage =
-      models.length === 0
-        ? "No models were returned by this provider"
-        : matchingModels.length === 0
-          ? "No models match this search"
-          : null;
-
-    return [
-      ...(emptyMessage ? [{ label: emptyMessage, model: null }] : []),
-      ...matchingModels.map((item) => ({
-        label: item.id === item.name ? item.id : `${item.name} (${item.id})`,
-        model: item.id,
-      })),
-      { label: "Enter model ID manually...", model: "" },
-    ];
+    return {
+      entries: [
+        ...found.map(
+          (item): Entry => ({
+            id: item.id,
+            label: item.name,
+            note: item.id === item.name ? undefined : item.id,
+            model: item.id,
+          }),
+        ),
+        { id: "__manual", label: "Enter a model ID yourself" } as Entry,
+      ],
+      notice:
+        models.length === 0
+          ? "This provider returned no models."
+          : found.length === 0
+            ? "No models match this search."
+            : null,
+    };
   }, [providers, models, stage, search]);
-  const visibleEntries = entries.slice(
-    Math.max(0, Math.min(index - 6, entries.length - 12)),
-    Math.max(12, index + 6),
-  );
 
   useEffect(() => {
     setIndex(0);
     setSearch("");
   }, [stage]);
 
-  function activateEntry(selectedIndex: number) {
+  function activateEntry(id: string) {
     if (loading) return;
-    const selected = entries[selectedIndex];
+    const selected = entries.find((entry) => entry.id === id);
     if (!selected) return;
     if (stage === "providers") {
-      if ("provider" in selected && selected.provider) {
-        if (
-          selected.provider.requires_api_key &&
-          !savedApiKeys[selected.provider.id]
-        ) {
-          setPendingProvider(selected.provider);
-          setApiKey("");
-          setCustomStage("providerKey");
-        } else onSelectProvider(selected.provider);
-      } else setCustomStage("name");
-    } else if ("model" in selected && selected.model === null) return;
-    else if ("model" in selected && selected.model)
-      onChooseModel(selected.model);
+      const { provider } = selected;
+      if (!provider) setCustomStage("name");
+      else if (provider.requires_api_key && !savedApiKeys[provider.id]) {
+        setPendingProvider(provider);
+        setApiKey("");
+        setCustomStage("providerKey");
+      } else onSelectProvider(provider);
+    } else if (selected.model) onChooseModel(selected.model);
     else setCustomStage("model");
   }
 
   useTerminalMouse(rootElement, (event, contains) => {
-    if (customStage) {
-      if (event.action === "press" && event.button === 0 && customStage === "save" && contains(saveChoiceElement.current))
-        setSave((value) => !value);
-      return;
-    }
-    if (event.action === "wheel" && contains(rootElement.current)) {
-      setIndex((value) =>
-        Math.max(
-          0,
-          Math.min(
-            entries.length - 1,
-            value + (event.wheelDirection === "down" ? 1 : -1) * 3,
-          ),
-        ),
-      );
-      return;
-    }
-    if (event.action !== "press" || event.button !== 0) return;
-    const row = entryElements.current.findIndex((element) => contains(element));
-    if (row >= 0) {
-      const selectedIndex = row;
-      setIndex(selectedIndex);
-      activateEntry(selectedIndex);
-    }
+    if (
+      customStage === "save" &&
+      event.action === "press" &&
+      event.button === 0 &&
+      contains(saveChoiceElement.current)
+    )
+      setSave((value) => !value);
   });
 
   useInput((input, key) => {
-    if (/^\u001B?\[(?:<\d+;\d+;\d+[Mm]|\d+;\d+R)$/.test(input)) return;
+    if (isTerminalControlInput(input)) return;
     if (key.escape) {
       onClose();
       return;
@@ -223,24 +213,12 @@ export function ModelPicker({
       }
       return;
     }
-    if (
-      stage === "models" &&
-      !key.ctrl &&
-      !key.meta &&
-      !key.upArrow &&
-      !key.downArrow &&
-      !key.return &&
-      !key.escape
-    ) {
-      if (key.backspace || key.delete) setSearch((value) => value.slice(0, -1));
-      else if (input) setSearch((value) => value + input);
-      setIndex(0);
+    if (key.upArrow || key.downArrow || key.return || key.tab || key.ctrl || key.meta)
       return;
-    }
-    if (key.upArrow) setIndex((value) => Math.max(0, value - 1));
-    if (key.downArrow)
-      setIndex((value) => Math.min(entries.length - 1, value + 1));
-    if (key.return) activateEntry(index);
+    if (key.backspace || key.delete) setSearch((value) => value.slice(0, -1));
+    else if (input) setSearch((value) => value + input);
+    else return;
+    setIndex(0);
   });
 
   if (customStage) {
@@ -263,75 +241,76 @@ export function ModelPicker({
               ? `API key for ${pendingProvider?.name ?? "provider"}`
               : customStage === "model"
                 ? "Model ID"
-                : "Save this provider for future use? (y/n)";
+                : "";
+    const shown =
+      customStage === "key" || customStage === "providerKey"
+        ? "•".repeat(apiKey.length)
+        : current;
     return (
-      <Box ref={rootElement} flexDirection="column" marginY={1}>
-        <Text bold color={theme.accent}>
-          Custom provider
-        </Text>
-        <Text>{prompt}</Text>
-        <Text color={theme.text}>
-          {customStage === "save"
-            ? save
-              ? "Yes"
-              : "No"
-            : customStage === "key" || customStage === "providerKey"
-              ? "•".repeat(apiKey.length)
-              : current}
-          <Text color={theme.accent}>▌</Text>
-        </Text>
-        <Text color={theme.muted}>Enter to continue · Esc to cancel</Text>
+      <Box ref={rootElement} flexDirection="column">
         {customStage === "save" ? (
-          <Box ref={saveChoiceElement}>
-            <Text color={theme.muted}>Click to toggle · {save ? "Yes" : "No"} · Enter to finish</Text>
+          <Box ref={saveChoiceElement} columnGap={2}>
+            <Text color={theme.dim}>Save this provider for future use?</Text>
+            <Text bold color={theme.acc}>{save ? "Yes" : "No"}</Text>
           </Box>
-        ) : null}
+        ) : (
+          <>
+            <Text color={theme.dim}>{prompt}</Text>
+            <Text color={theme.hi}>
+              {shown}
+              <Text color={theme.acc}>█</Text>
+            </Text>
+          </>
+        )}
+        <Box marginTop={1}>
+          <KeyHints
+            hints={
+              customStage === "save"
+                ? ["y yes", "n no", "click to toggle", "enter finish"]
+                : ["enter continue"]
+            }
+            close={{ label: "esc back", onClose }}
+          />
+        </Box>
       </Box>
     );
   }
 
+  const placeholder =
+    scope === "session"
+      ? stage === "providers"
+        ? "Search providers for this session"
+        : "Search models for this session"
+      : stage === "providers"
+        ? "Search providers"
+        : "Search models";
+
   return (
-    <Box ref={rootElement} flexDirection="column" marginY={1}>
-      <Text bold color={theme.accent}>
-        {scope === "session"
-          ? "Choose a session model"
-          : stage === "providers"
-            ? "Choose a provider"
-            : "Choose a model"}
-      </Text>
-      {stage === "models" ? (
-        <Text color={theme.muted}>
-          Search: {search || "type to filter models"}
-        </Text>
-      ) : null}
-      {loading ? (
-        <Text color={theme.muted}>Loading…</Text>
-      ) : (
-        visibleEntries.map((entry, visibleIndex) => {
-          const itemIndex =
-            Math.max(0, Math.min(index - 6, entries.length - 12)) +
-            visibleIndex;
-          return (
-            <Box
-              key={entry.label}
-              ref={(element) => {
-                entryElements.current[itemIndex] = element;
-              }}
-            >
-              <Text color={itemIndex === index ? selectedColor : theme.text}>
-                {itemIndex === index ? "› " : "  "}
-                {entry.label}
-              </Text>
-            </Box>
-          );
-        })
-      )}
-      {error ? <Text color="red">{error}</Text> : null}
-      <Text color={theme.muted}>
-        {stage === "models"
-          ? "Type to search · ↑/↓ navigate · scroll or click · Enter select · Esc close"
-          : "↑/↓ navigate · scroll or click · Enter select · Esc close"}
-      </Text>
+    <Box ref={rootElement} flexDirection="column">
+      <SearchLine value={search} placeholder={placeholder} />
+      <Box flexDirection="column" marginTop={1}>
+        {loading ? (
+          <Text color={theme.dim}>Loading…</Text>
+        ) : (
+          <>
+            {notice ? <Text color={theme.dim}>{notice}</Text> : null}
+            <ChoiceList
+              items={entries}
+              index={index}
+              onIndexChange={setIndex}
+              onActivate={activateEntry}
+              active
+            />
+          </>
+        )}
+        {error ? <Text color={theme.rem}>{error}</Text> : null}
+      </Box>
+      <Box marginTop={1}>
+        <KeyHints
+          hints={["type to search", "↑↓ move", "enter choose", "or click"]}
+          close={{ label: "esc back", onClose }}
+        />
+      </Box>
     </Box>
   );
 }
