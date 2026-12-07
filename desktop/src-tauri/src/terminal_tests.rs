@@ -132,8 +132,15 @@ fn close_all_ends_children() {
     assert_eq!(terminals.count(), 2);
     terminals.close_all();
     assert_eq!(terminals.count(), 0);
-    until_exit(&received, &first);
-    until_exit(&received, &second);
+    // Exits may arrive in either order.
+    let mut exited = std::collections::HashSet::new();
+    while exited.len() < 2 {
+        let (event, payload) = received.recv_timeout(Duration::from_secs(10)).expect("terminal exit");
+        if event == "luma:terminal-exit" {
+            exited.insert(payload["id"].as_str().unwrap().to_owned());
+        }
+    }
+    assert_eq!(exited, [first, second].into_iter().collect());
 }
 
 #[test]
