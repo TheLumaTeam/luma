@@ -1,0 +1,72 @@
+/* Window buttons drawn by the Tauri build on Windows and Linux, over the
+   top-right corner of the header row. */
+:root {
+  --luma-window-controls-width: 138px;
+}
+html[data-platform="linux"] {
+  --luma-window-controls-width: 104px;
+}
+
+.luma-window-controls {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 2147483000;
+  display: flex;
+  /* The height of the header row, so the icons line up with its contents. */
+  height: 52px;
+  align-items: stretch;
+}
+.luma-window-controls[hidden] { display: none; }
+
+.luma-window-button {
+  display: grid;
+  width: 46px;
+  place-items: center;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--luma-text-muted);
+  transition: background-color 80ms linear, color 80ms linear;
+}
+.luma-window-button svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+  vector-effect: non-scaling-stroke;
+}
+.luma-window-button:hover { background: var(--luma-surface-hover); color: var(--luma-text); }
+.luma-window-button:active { opacity: 0.8; }
+.luma-window-close:hover { background: #c42b1c; color: #fff; }
+
+/* Linux: round buttons in the GNOME manner. */
+html[data-platform="linux"] .luma-window-controls { gap: 8px; padding: 0 12px 0 4px; align-items: center; }
+html[data-platform="linux"] .luma-window-button { width: 24px; height: 24px; border-radius: 50%; background: var(--luma-surface-hover); }
+html[data-platform="linux"] .luma-window-button svg { width: 8px; height: 8px; }
+html[data-platform="linux"] .luma-window-button:hover { background: var(--luma-border-strong, var(--luma-surface-hover)); }
+html[data-platform="linux"] .luma-window-close:hover { background: #c42b1c; color: #fff; }
+
+/* Keep whichever header reaches the right edge clear of the buttons: the
+   inspector's when it is open, otherwise the conversation or Teammate header.
+   Theme rules set these headers' padding and load after this file, so the
+   clearance is marked important to hold in every theme. */
+html[data-window-controls="custom"] .luma-inspector-header,
+html[data-window-controls="custom"]:not(:has(.luma-inspector-header)) :is(.luma-conversation-header, .luma-teammate-header) {
+  padding-right: calc(var(--luma-window-controls-width) + 8px) !important;
+}
+
+/* The clearance can leave the inspector's tabs wider than their row: let them
+   scroll instead of clipping the last ones out of reach. */
+html[data-window-controls="custom"] .luma-inspector-tabs {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+html[data-window-controls="custom"] .luma-inspector-tabs::-webkit-scrollbar { display: none; }
+
+/* macOS: the traffic lights are centred on the sidebar's top row, 33.5pt
+   down. With the sidebar collapsed, the 32px reopen button beside them
+   follows them there. */
+html[data-window-controls="native"][data-platform="darwin"] [data-sidebar-open="false"] .luma-sidebar-reopen {
+  top: 17.5px;
+}

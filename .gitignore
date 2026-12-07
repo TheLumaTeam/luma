@@ -12,6 +12,9 @@ dist/
 graphify-out/
 .audit*.png
 
+.superpowers/
+.playwright-mcp/
+
 
 # Tauri desktop shell
 desktop/src-tauri/target/

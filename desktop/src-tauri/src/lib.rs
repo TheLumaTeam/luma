@@ -46,6 +46,29 @@ fn core_binary(app: &AppHandle) -> PathBuf {
     })
 }
 
+/// macOS draws the page under a transparent title bar and keeps its traffic
+/// lights where Electron put them. Windows and Linux have no system title bar;
+/// the bridge draws the window buttons.
+fn title_bar<R: tauri::Runtime, M: Manager<R>>(
+    window: WebviewWindowBuilder<'_, R, M>,
+) -> WebviewWindowBuilder<'_, R, M> {
+    #[cfg(target_os = "macos")]
+    {
+        window
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            // Centred on the sidebar's top row (its toggle button's centre is
+            // 33.5pt down, below the floating sidebar's 8pt inset). Tao's y is
+            // the title bar's height less a button's, and the 14pt buttons
+            // keep 9pt from its bottom, so the centre lands at y - 2.25.
+            .traffic_light_position(tauri::LogicalPosition::new(18.0, 35.75))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        window.decorations(false)
+    }
+}
+
 /// Runs blocking Core work away from the interface thread.
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -101,13 +124,13 @@ pub fn run() {
             });
             app.manage(core.clone());
             core.start();
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("Luma")
                 .inner_size(1280.0, 820.0)
                 .min_inner_size(900.0, 600.0)
                 // The renderer needs this before its first paint.
-                .initialization_script(format!("window.__LUMA_PLATFORM__ = {PLATFORM:?};"))
-                .build()?;
+                .initialization_script(format!("window.__LUMA_PLATFORM__ = {PLATFORM:?};"));
+            title_bar(window).build()?;
             Ok(())
         })
         .build(tauri::generate_context!())

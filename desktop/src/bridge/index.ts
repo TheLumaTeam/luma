@@ -1,3 +1,6 @@
+import { createProtocolMethods } from "./protocol";
+import { call, subscribe } from "./transport";
+
 declare global {
   interface Window { __LUMA_PLATFORM__?: string }
 }
@@ -6,7 +9,11 @@ declare global {
 export function createBridge(): Window["luma"] {
   const methods: Record<string, unknown> = {
     platform: window.__LUMA_PLATFORM__ ?? "linux",
-    getStatus: async () => ({ connected: false }),
+    ...createProtocolMethods({
+      call,
+      subscribe,
+      workspacePath: async () => (await call<{ path: string }>("get_workspace")).path,
+    }),
   };
   return new Proxy(methods, {
     get(target, name) {
