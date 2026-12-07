@@ -1,8 +1,10 @@
 pub mod allowlist;
 pub mod core;
 pub mod paths;
+pub mod workspace;
 
 use crate::core::{Config, Core};
+use crate::workspace::{Startup, Workspace, commands as workspace_commands};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::Command;
@@ -102,21 +104,47 @@ async fn core_request(core: State<'_, Core>, message: Value) -> Result<Value, St
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             core_status,
             core_retry,
             core_send,
-            core_request
+            core_request,
+            workspace_commands::get_workspace,
+            workspace_commands::get_default_workspace,
+            workspace_commands::choose_project_workspace,
+            workspace_commands::set_workspace,
+            workspace_commands::choose_workspace,
+            workspace_commands::list_workspace_files,
+            workspace_commands::read_workspace_file,
+            workspace_commands::write_workspace_file,
+            workspace_commands::choose_chat_attachments
         ])
         .setup(|app| {
+            let home = dirs::home_dir().unwrap_or_default();
+            let record = paths::read_install_record(&paths::core_dir());
+            let workspace = Workspace::new(workspace::startup_workspace(&Startup {
+                env: std::env::var_os("LUMA_WORKSPACE")
+                    .filter(|value| !value.is_empty())
+                    .map(PathBuf::from),
+                desktop_dir: paths::desktop_dir(),
+                packaged: !tauri::is_dev(),
+                installed: paths::default_workspace(&record, &home),
+                cwd: std::env::current_dir().unwrap_or_else(|_| home.clone()),
+            }));
+            app.manage(workspace.clone());
+
             let handle = app.handle().clone();
             let spawning = handle.clone();
             let config = Config::new(move || {
                 let mut command = Command::new(core_binary(&spawning));
-                command.arg("desktop-server").env(
-                    "LUMA_TITLEBAR_STATUS_FILE",
-                    paths::core_dir().join("titlebar-status.json"),
-                );
+                command
+                    .arg("desktop-server")
+                    .current_dir(workspace.current())
+                    .env(
+                        "LUMA_TITLEBAR_STATUS_FILE",
+                        paths::core_dir().join("titlebar-status.json"),
+                    );
                 command
             });
             let core = Core::new(config, move |event: &Value| {

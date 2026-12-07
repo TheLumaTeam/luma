@@ -1,3 +1,4 @@
+import { createNativeMethods } from "./native";
 import { createProtocolMethods } from "./protocol";
 import { call, subscribe } from "./transport";
 
@@ -14,6 +15,7 @@ export function createBridge(): Window["luma"] {
       subscribe,
       workspacePath: async () => (await call<{ path: string }>("get_workspace")).path,
     }),
+    ...createNativeMethods({ call, subscribe }),
   };
   return new Proxy(methods, {
     get(target, name) {
