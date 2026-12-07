@@ -13,6 +13,7 @@ type Props = {
   models: SupportedModel[];
   stage: "providers" | "models";
   loading: boolean;
+  refreshing?: boolean;
   error: string | null;
   savedApiKeys?: Record<string, string>;
   onSelectProvider: (provider: SupportedProvider, apiKey?: string) => void;
@@ -33,6 +34,7 @@ export function ModelPicker({
   models,
   stage,
   loading,
+  refreshing = false,
   error,
   savedApiKeys = {},
   scope,
@@ -304,28 +306,37 @@ export function ModelPicker({
           Search: {search || "type to filter models"}
         </Text>
       ) : null}
-      {loading ? (
-        <Text color={theme.muted}>Loading…</Text>
-      ) : (
-        visibleEntries.map((entry, visibleIndex) => {
-          const itemIndex =
-            Math.max(0, Math.min(index - 6, entries.length - 12)) +
-            visibleIndex;
-          return (
-            <Box
-              key={entry.label}
-              ref={(element) => {
-                entryElements.current[itemIndex] = element;
-              }}
-            >
-              <Text color={itemIndex === index ? selectedColor : theme.text}>
-                {itemIndex === index ? "› " : "  "}
-                {entry.label}
-              </Text>
-            </Box>
-          );
-        })
-      )}
+      {visibleEntries.map((entry, visibleIndex) => {
+        const itemIndex =
+          Math.max(0, Math.min(index - 6, entries.length - 12)) +
+          visibleIndex;
+        return (
+          <Box
+            key={entry.label}
+            ref={(element) => {
+              entryElements.current[itemIndex] = element;
+            }}
+          >
+            <Text color={itemIndex === index ? selectedColor : theme.text}>
+              {itemIndex === index ? "› " : "  "}
+              {entry.label}
+            </Text>
+          </Box>
+        );
+      })}
+      {/* The list stays in place while loading, and this line always holds
+          its row, so the picker keeps its size. */}
+      <Text color={theme.muted}>
+        {loading
+          ? stage === "providers" && providers.length === 0
+            ? "Loading providers…"
+            : stage === "providers"
+              ? "Loading models…"
+              : "Loading…"
+          : refreshing
+            ? "Checking the provider for new models…"
+            : " "}
+      </Text>
       {error ? <Text color="red">{error}</Text> : null}
       <Text color={theme.muted}>
         {stage === "models"

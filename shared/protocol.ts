@@ -377,6 +377,8 @@ export type ClientMessage =
         provider: SupportedProvider;
         api_key: string | null;
         endpoint: string | null;
+        /** Answer from Core's saved list only (`model_cache` capability). */
+        cached?: boolean;
       };
     }
   | {

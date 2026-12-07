@@ -18,6 +18,7 @@ mod lease;
 mod logging;
 mod mcp;
 mod model;
+mod model_cache;
 mod plugins;
 mod pricing;
 mod protocol;
