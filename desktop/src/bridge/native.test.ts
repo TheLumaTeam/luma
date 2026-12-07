@@ -60,3 +60,37 @@ describe("native bridge: workspace", () => {
     expect(seen).toEqual(["/new"]);
   });
 });
+
+describe("native bridge: terminals", () => {
+  test("terminal methods call the Rust commands with their arguments", async () => {
+    const f = fake({ start_terminal: { id: "t1" } });
+    expect(await f.luma.startTerminal(80, 24)).toEqual({ id: "t1" });
+    await f.luma.writeTerminal("t1", "ls\r");
+    await f.luma.resizeTerminal("t1", 100, 30);
+    await f.luma.closeTerminal("t1");
+    await f.luma.openWorkspaceTerminal();
+    expect(f.calls).toEqual([
+      { command: "start_terminal", args: { cols: 80, rows: 24 } },
+      { command: "write_terminal", args: { id: "t1", data: "ls\r" } },
+      { command: "resize_terminal", args: { id: "t1", cols: 100, rows: 30 } },
+      { command: "close_terminal", args: { id: "t1" } },
+      { command: "open_workspace_terminal", args: undefined },
+    ]);
+  });
+
+  test("terminal input over 16384 characters is refused without calling Rust", async () => {
+    const f = fake();
+    await expect(f.luma.writeTerminal("t1", "x".repeat(16_385))).rejects.toThrow("Terminal input is too large.");
+    expect(f.calls).toEqual([]);
+  });
+
+  test("terminal data and exit events reach their callbacks", () => {
+    const f = fake();
+    const seen: unknown[] = [];
+    f.luma.onTerminalData((event: unknown) => seen.push(event));
+    f.luma.onTerminalExit((event: unknown) => seen.push(event));
+    f.emit("luma:terminal-data", { id: "t1", data: "hi" });
+    f.emit("luma:terminal-exit", { id: "t1", code: 0, signal: null });
+    expect(seen).toEqual([{ id: "t1", data: "hi" }, { id: "t1", code: 0, signal: null }]);
+  });
+});

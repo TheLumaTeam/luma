@@ -29,6 +29,19 @@ export function createNativeMethods({ call, subscribe }: NativeDeps): Partial<Wi
     chooseChatAttachments: () => call<ChatAttachment[]>("choose_chat_attachments"),
     onWorkspaceChanged: (callback: (path: string) => void) =>
       subscribe<{ path: string }>("luma:workspace-changed", ({ path }) => callback(path)),
+
+    openWorkspaceTerminal: () => call<{ ok: boolean }>("open_workspace_terminal"),
+    startTerminal: (cols: number, rows: number) => call<{ id: string }>("start_terminal", { cols, rows }),
+    writeTerminal: async (id: string, data: unknown) => {
+      if (typeof data !== "string" || data.length > 16_384) throw new Error("Terminal input is too large.");
+      return call<{ ok: boolean }>("write_terminal", { id, data });
+    },
+    resizeTerminal: (id: string, cols: number, rows: number) => call<{ ok: boolean }>("resize_terminal", { id, cols, rows }),
+    closeTerminal: (id: string) => call<{ ok: boolean }>("close_terminal", { id }),
+    onTerminalData: (callback: (event: { id: string; data: string }) => void) =>
+      subscribe<{ id: string; data: string }>("luma:terminal-data", callback),
+    onTerminalExit: (callback: (event: { id: string; code: number | null; signal: NodeJS.Signals | null }) => void) =>
+      subscribe<{ id: string; code: number | null; signal: NodeJS.Signals | null }>("luma:terminal-exit", callback),
   };
   return methods as Partial<Window["luma"]>;
 }

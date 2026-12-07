@@ -1,9 +1,11 @@
 pub mod allowlist;
 pub mod core;
 pub mod paths;
+pub mod terminal;
 pub mod workspace;
 
 use crate::core::{Config, Core};
+use crate::terminal::{Terminals, commands as terminal_commands};
 use crate::workspace::{Startup, Workspace, commands as workspace_commands};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -118,7 +120,12 @@ pub fn run() {
             workspace_commands::list_workspace_files,
             workspace_commands::read_workspace_file,
             workspace_commands::write_workspace_file,
-            workspace_commands::choose_chat_attachments
+            workspace_commands::choose_chat_attachments,
+            terminal_commands::start_terminal,
+            terminal_commands::write_terminal,
+            terminal_commands::resize_terminal,
+            terminal_commands::close_terminal,
+            terminal_commands::open_workspace_terminal
         ])
         .setup(|app| {
             let home = dirs::home_dir().unwrap_or_default();
@@ -133,6 +140,14 @@ pub fn run() {
                 cwd: std::env::current_dir().unwrap_or_else(|_| home.clone()),
             }));
             app.manage(workspace.clone());
+            // Before Core or a terminal starts, as Electron did.
+            terminal::load_login_path();
+            let emitting = app.handle().clone();
+            let terminals =
+                Terminals::new(std::sync::Arc::new(move |event: &str, payload: Value| {
+                    let _ = emitting.emit(event, payload);
+                }));
+            app.manage(terminals.clone());
 
             let handle = app.handle().clone();
             let spawning = handle.clone();
@@ -145,6 +160,9 @@ pub fn run() {
                         "LUMA_TITLEBAR_STATUS_FILE",
                         paths::core_dir().join("titlebar-status.json"),
                     );
+                if let Some(path) = terminal::login_path_env() {
+                    command.env("PATH", path);
+                }
                 command
             });
             let core = Core::new(config, move |event: &Value| {
@@ -157,7 +175,13 @@ pub fn run() {
                 .inner_size(1280.0, 820.0)
                 .min_inner_size(900.0, 600.0)
                 // The renderer needs this before its first paint.
-                .initialization_script(format!("window.__LUMA_PLATFORM__ = {PLATFORM:?};"));
+                .initialization_script(format!("window.__LUMA_PLATFORM__ = {PLATFORM:?};"))
+                // A reload discards the page that owned the terminals.
+                .on_page_load(move |_window, payload| {
+                    if payload.event() == tauri::webview::PageLoadEvent::Started {
+                        terminals.close_all();
+                    }
+                });
             title_bar(window).build()?;
             Ok(())
         })
@@ -165,6 +189,7 @@ pub fn run() {
         .expect("failed to build Luma Desktop")
         .run(|app, event| {
             if let RunEvent::Exit = event {
+                app.state::<Terminals>().close_all();
                 app.state::<Core>().stop();
             }
         });
