@@ -31,6 +31,7 @@ import { MascotAvatar } from "./components/MascotAvatar";
 import { getMascotAppearance } from "../../shared/mascot";
 import { activityForTool, type MascotActivity } from "../../shared/mascotActivity";
 import RenameDialog from "./components/RenameDialog";
+import { alertUser, confirmAction } from "./utils/dialogs";
 import TaskRecoveryPanel from "./components/TaskRecoveryPanel";
 import InspectorResizeHandle from "./components/InspectorResizeHandle";
 import { ToolCallList } from "./components/ToolCalls";
@@ -1525,7 +1526,7 @@ function Sidebar({ mode, onOpenChat, onOpenTeammates, onProjectFolderChange, tea
   }
 
   async function handleDeleteChat(chat: Chat) {
-    if (!window.confirm(`Delete “${chat.title}”?`)) {
+    if (!(await confirmAction(`Delete “${chat.title}”?`, { confirmLabel: "Delete", danger: true }))) {
       return;
     }
 
@@ -1539,11 +1540,11 @@ function Sidebar({ mode, onOpenChat, onOpenTeammates, onProjectFolderChange, tea
         result = await window.luma.runCommand("history_delete", chat.id);
       }
       if (!/^Deleted chat|not found/i.test(result)) {
-        window.alert(result || "The conversation could not be deleted.");
+        await alertUser(result || "The conversation could not be deleted.");
         return;
       }
     } catch (error) {
-      window.alert(error instanceof Error ? error.message : String(error));
+      await alertUser(error instanceof Error ? error.message : String(error));
       return;
     }
 
@@ -1554,8 +1555,8 @@ function Sidebar({ mode, onOpenChat, onOpenTeammates, onProjectFolderChange, tea
     setRenaming({ kind: "project", id: projectId, value: currentName });
   }
 
-  function handleDeleteProject(projectId: string, currentName: string) {
-    if (!window.confirm(`Delete project “${currentName}”? Chats stay in history.`)) {
+  async function handleDeleteProject(projectId: string, currentName: string) {
+    if (!(await confirmAction(`Delete project “${currentName}”? Chats stay in history.`, { confirmLabel: "Delete", danger: true }))) {
       return;
     }
 
@@ -1568,7 +1569,7 @@ function Sidebar({ mode, onOpenChat, onOpenTeammates, onProjectFolderChange, tea
       if (result.canceled || !result.path) return;
       await onProjectFolderChange(project.id, result.path);
     } catch (error) {
-      window.alert(error instanceof Error ? error.message : String(error));
+      await alertUser(error instanceof Error ? error.message : String(error));
     }
   }
 
@@ -2640,7 +2641,7 @@ function AgentView({ onChangeModel, sendWithEnter, onSendWithEnterChange, autoSc
       const latest = [...messages].reverse().find((message) => message.role === "assistant");
       if (!latest) return;
       void navigator.clipboard.writeText(latest.content).catch((error: unknown) => {
-        window.alert(error instanceof Error ? error.message : "Could not access the system clipboard.");
+        void alertUser(error instanceof Error ? error.message : "Could not access the system clipboard.");
       });
     };
     window.addEventListener("luma:copy-last-response", copyLatestResponse);
@@ -3155,7 +3156,7 @@ function IDEView({
   }, [visible, saveFile]);
 
   const chooseWorkspace = async () => {
-    if (dirty && !window.confirm("Discard unsaved changes before opening another workspace?")) return;
+    if (dirty && !(await confirmAction("Discard unsaved changes before opening another workspace?", { confirmLabel: "Discard", danger: true }))) return;
     try {
       const changed = await onChooseWorkspace();
       if (!changed) return;
@@ -3166,8 +3167,8 @@ function IDEView({
     }
   };
 
-  const selectFile = (path: string) => {
-    if (dirty && !window.confirm("Discard unsaved changes in the current file?")) return;
+  const selectFile = async (path: string) => {
+    if (dirty && !(await confirmAction("Discard unsaved changes in the current file?", { confirmLabel: "Discard", danger: true }))) return;
     onFileSelect(path);
   };
 
@@ -3582,7 +3583,7 @@ function CodeInspector({ workspacePath, onOpenFile }: {
   async function revertSelected() {
     const file = files.find((item) => item.path === selected);
     if (!file || file.kind === "untracked" || file.kind === "added" || file.kind === "renamed" || busy) return;
-    const confirmed = window.confirm(`Discard changes to ${file.path}? This restores that tracked file from HEAD.`);
+    const confirmed = await confirmAction(`Discard changes to ${file.path}? This restores that tracked file from HEAD.`, { confirmLabel: "Discard", danger: true });
     if (!confirmed) return;
     setBusy(true);
     setError("");
@@ -3980,6 +3981,19 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
   }, [selectedAgentId, inspectorVisible, inspectorTab, memoryRevision]);
 
   const selectedAgent = agents.find((agent) => agent.id === selectedAgentId) ?? null;
+  useEffect(() => {
+    const root = document.documentElement;
+    const color = getMascotAppearance(selectedAgent?.configuration.mascot ?? "auto", selectedAgent?.name ?? "Teammate").color;
+    const channel = (offset: number) => Number.parseInt(color.slice(offset, offset + 2), 16) / 255;
+    const linear = (channel: number) => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    const luminance = linear(channel(1)) * 0.2126 + linear(channel(3)) * 0.7152 + linear(channel(5)) * 0.0722;
+    root.style.setProperty("--luma-teammate-accent", color);
+    root.style.setProperty("--luma-teammate-on-accent", luminance > 0.38 ? "#171719" : "#FFFFFF");
+    return () => {
+      root.style.removeProperty("--luma-teammate-accent");
+      root.style.removeProperty("--luma-teammate-on-accent");
+    };
+  }, [selectedAgent?.id, selectedAgent?.configuration.mascot, selectedAgent?.name]);
   const agentTasks = useMemo(() => tasks.filter((task) => task.agent_id === selectedAgentId), [tasks, selectedAgentId]);
   const inspectorActiveTasks = agentTasks.filter((task) => ["queued", "running", "waiting_for_approval", "waiting_for_input", "paused"].includes(task.status));
   const inspectorCompletedTasks = agentTasks.filter((task) => ["completed", "failed", "cancelled", "interrupted"].includes(task.status)).sort((left, right) => right.created_at - left.created_at);
@@ -4658,8 +4672,8 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
                   </div>
                   <div className="luma-teammate-settings-actions">
                     {selectedAgent.status === "paused" || selectedAgent.status === "stopped" ? <button type="button" disabled={busy} onClick={() => void perform(() => window.luma.setAgentStatus(selectedAgent.id, "idle"))} className="luma-btn-ghost">{selectedAgent.status === "stopped" ? "Enable" : "Resume"}</button> : <button type="button" disabled={busy || selectedAgent.status === "active" || selectedAgent.status === "waiting"} onClick={() => void perform(() => window.luma.setAgentStatus(selectedAgent.id, "paused"))} className="luma-btn-ghost">Pause</button>}
-                    <button type="button" disabled={busy || selectedAgent.status === "stopped" || selectedAgent.status === "active" || selectedAgent.status === "waiting"} onClick={() => { if (window.confirm(`Stop ${selectedAgent.name}?`)) void perform(() => window.luma.setAgentStatus(selectedAgent.id, "stopped")); }} className="luma-btn-ghost danger">Stop</button>
-                    {selectedAgent.id !== "agent_global" && <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Delete ${selectedAgent.name}? Completed task history, schedules, approvals and agent-scoped memory will be deleted. Cancel active tasks first.`)) void perform(async () => { await window.luma.deleteAgent(selectedAgent.id); }); }} className="luma-btn-ghost danger">Delete teammate</button>}
+                    <button type="button" disabled={busy || selectedAgent.status === "stopped" || selectedAgent.status === "active" || selectedAgent.status === "waiting"} onClick={() => { const agent = selectedAgent; void confirmAction(`Stop ${agent.name}?`, { confirmLabel: "Stop", danger: true }).then((confirmed) => { if (confirmed) void perform(() => window.luma.setAgentStatus(agent.id, "stopped")); }); }} className="luma-btn-ghost danger">Stop</button>
+                    {selectedAgent.id !== "agent_global" && <button type="button" disabled={busy} onClick={() => { const agent = selectedAgent; void confirmAction(`Delete ${agent.name}? Completed task history, schedules, approvals and agent-scoped memory will be deleted. Cancel active tasks first.`, { confirmLabel: "Delete", danger: true }).then((confirmed) => { if (confirmed) void perform(async () => { await window.luma.deleteAgent(agent.id); }); }); }} className="luma-btn-ghost danger">Delete teammate</button>}
                   </div>
                 </header>
 
@@ -5385,7 +5399,7 @@ export default function App() {
         setCommandOutput({ title: descriptor.command, content: error instanceof Error ? error.message : String(error) });
       }
     } else if (command === "/history prune") {
-      if (window.confirm("Permanently delete every saved Luma conversation? This cannot be undone.")) {
+      if (await confirmAction("Permanently delete every saved Luma conversation? This cannot be undone.", { confirmLabel: "Delete all", danger: true })) {
         try {
           await window.luma.prompt("/history prune");
           const remaining = await window.luma.getHistory();
@@ -5475,7 +5489,7 @@ export default function App() {
           setWorkspacePath(active.path);
         }
       } catch (error) {
-        if (!cancelled) window.alert(error instanceof Error ? error.message : String(error));
+        if (!cancelled) void alertUser(error instanceof Error ? error.message : String(error));
       } finally {
         if (!cancelled) setWorkspaceSwitching(false);
       }
@@ -5559,7 +5573,7 @@ export default function App() {
     });
     const unsubscribeOpenWorkspace = window.luma.onOpenWorkspace(() => {
       void chooseWorkspaceForCurrentScope().catch((error) => {
-        window.alert(error instanceof Error ? error.message : String(error));
+        void alertUser(error instanceof Error ? error.message : String(error));
       });
     });
     const unsubscribeToggleSidebar = window.luma.onToggleSidebar(() => {

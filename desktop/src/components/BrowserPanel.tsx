@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { BrowserView } from "../../../shared/protocol";
 import "./BrowserPanel.css";
+import { confirmAction } from "../utils/dialogs";
 
 /** A Teammate's browser: what it last showed, and the switch to drive it yourself. */
 export function BrowserPanel({ agentId, name }: { agentId: string; name: string }) {
@@ -52,6 +53,6 @@ export function BrowserPanel({ agentId, name }: { agentId: string; name: string 
         <figcaption><span>{current.title || "Untitled page"}</span><span>{current.url}</span>{current.updated_at ? <time>{new Date(current.updated_at * 1000).toLocaleString()}</time> : null}</figcaption>
       </figure>
       : <p className="luma-inspector-empty">Nothing to show yet. The picture appears once the browser is used.</p>}
-    {(current?.url || current?.image) && !current?.in_control && <button type="button" className="luma-btn-ghost" disabled={busy} onClick={() => { if (window.confirm(`Sign ${name} out everywhere and clear its browser data?`)) void act(() => window.luma.clearBrowser(agentId)); }}>Clear browser data</button>}
+    {(current?.url || current?.image) && !current?.in_control && <button type="button" className="luma-btn-ghost" disabled={busy} onClick={() => { void confirmAction(`Sign ${name} out everywhere and clear its browser data?`, { confirmLabel: "Clear", danger: true }).then((confirmed) => { if (confirmed) void act(() => window.luma.clearBrowser(agentId)); }); }}>Clear browser data</button>}
   </section>;
 }

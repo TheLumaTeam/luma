@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "targets": ["msi", "nsis"],
+    "resources": {
+      "../../target/release/luma-core": null,
+      "../../target/release/luma-core.exe": "luma-core.exe"
+    }
+  }
+}

@@ -5,6 +5,7 @@ import { MascotAvatar } from "./MascotAvatar";
 import { QuestionPrompt } from "./QuestionPrompt";
 import RichResponse from "./RichResponse";
 import "./GroupChat.css";
+import { confirmAction } from "../utils/dialogs";
 
 const ACTIVE = ["queued", "running", "waiting_for_approval", "waiting_for_input", "paused"];
 
@@ -103,8 +104,10 @@ export function GroupChat({ group, agents, sendWithEnter, onDeleted }: {
       <div className="luma-group-title"><strong>{group.name}</strong><span>{members.map((member) => member.name).join(", ")}</span></div>
       {activeTaskIds.length > 0 && <button type="button" className="luma-btn-secondary" disabled={busy} onClick={() => void perform(() => Promise.all(activeTaskIds.map((id) => window.luma.cancelTask(id))))}>Stop all</button>}
       <button type="button" className="luma-btn-ghost" disabled={busy || activeTaskIds.length > 0} onClick={() => {
-        if (!window.confirm(`Delete the group "${group.name}"? Its chat will no longer be shown.`)) return;
-        void perform(async () => { onDeleted(await window.luma.deleteGroup(group.id)); });
+        const target = group;
+        void confirmAction(`Delete the group "${target.name}"? Its chat will no longer be shown.`, { confirmLabel: "Delete", danger: true }).then((confirmed) => {
+          if (confirmed) void perform(async () => { onDeleted(await window.luma.deleteGroup(target.id)); });
+        });
       }}>Delete group</button>
     </header>
     <div ref={history} className="luma-group-history" onScroll={(event) => { const element = event.currentTarget; following.current = element.scrollHeight - element.clientHeight - element.scrollTop <= 72; }}>

@@ -94,3 +94,50 @@ describe("native bridge: terminals", () => {
     expect(seen).toEqual([{ id: "t1", data: "hi" }, { id: "t1", code: 0, signal: null }]);
   });
 });
+
+describe("native bridge: desktop integrations", () => {
+  test("settings, skills, core, gateway and window methods map to native commands", async () => {
+    const f = fake();
+    await f.luma.getNotificationPreferences();
+    await f.luma.getInstallUserName();
+    await f.luma.getCoreBinary();
+    await f.luma.chooseCoreBinary();
+    await f.luma.setCoreBinary({ mode: "custom", customPath: "/opt/luma-core" });
+    await f.luma.getGatewayInfo();
+    await f.luma.gatewayCommand("status");
+    await f.luma.getGatewayLogs(50);
+    await f.luma.openGatewayLog();
+    await f.luma.getSkills();
+    await f.luma.createSkill("pages", "Design pages", "Build pages");
+    await f.luma.saveSkill("pages", "Updated instructions");
+    await f.luma.deleteSkill("pages");
+    await f.luma.openExtensionFolder("skills");
+    await f.luma.choosePluginPackage();
+    await f.luma.toggleFullscreen();
+    await f.luma.setTitlebarTheme("dark");
+    await f.luma.quit();
+
+    expect(f.calls.map(({ command }) => command)).toEqual([
+      "get_notification_preferences", "get_install_user_name", "get_core_binary", "choose_core_binary",
+      "set_core_binary", "get_gateway_info", "gateway_command", "get_gateway_logs", "open_gateway_log",
+      "get_skills", "create_skill", "save_skill", "delete_skill", "open_extension_folder",
+      "choose_plugin_package", "toggle_fullscreen", "set_titlebar_theme", "quit",
+    ]);
+    expect(f.calls[4]?.args).toEqual({ settings: { mode: "custom", customPath: "/opt/luma-core" } });
+    expect(f.calls[6]?.args).toEqual({ command: "status" });
+    expect(f.calls[10]?.args).toEqual({ name: "pages", description: "Design pages", instructions: "Build pages" });
+  });
+
+  test("notification preferences are persisted through the native host", async () => {
+    const preferences = {
+      enabled: true,
+      quietHoursEnabled: true,
+      quietStart: "21:30",
+      quietEnd: "07:00",
+      mutedAgents: ["agent-1"],
+    };
+    const f = fake({ set_notification_preferences: preferences });
+    expect(await f.luma.setNotificationPreferences(preferences)).toEqual(preferences);
+    expect(f.calls).toEqual([{ command: "set_notification_preferences", args: { value: preferences } }]);
+  });
+});

@@ -8,6 +8,7 @@ import {
   type McpServerConfig,
 } from "../../../shared/protocol";
 import "./McpStore.css";
+import { confirmAction } from "../utils/dialogs";
 
 const CATEGORY_NAMES: Record<string, string> = {
   "ai-media": "AI & media",
@@ -217,9 +218,9 @@ function StoreEntry({ entry, installed, idTaken, open, onToggle, onChanged }: En
                 className="luma-btn-ghost extensions-danger"
                 disabled={busy}
                 onClick={() => {
-                  if (window.confirm(`Remove MCP server ${installed.name}?`)) {
-                    void act(() => window.luma.removeMcp(installed.id));
-                  }
+                  void confirmAction(`Remove MCP server ${installed.name}?`, { confirmLabel: "Remove", danger: true }).then((confirmed) => {
+                    if (confirmed) void act(() => window.luma.removeMcp(installed.id));
+                  });
                 }}
               >
                 Remove

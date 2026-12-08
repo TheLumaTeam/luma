@@ -5,6 +5,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 
 import App from "./App";
+import DialogHost from "./components/DialogHost";
 import ErrorNotice from "./components/ErrorNotice";
 import { ThemeProvider } from "./renderer/Theme";
 import { loadInstallerName } from "./stores/profileStore";
@@ -55,6 +56,7 @@ ReactDOM.createRoot(root).render(
     <RendererErrorBoundary>
       <ThemeProvider>
         <App />
+        <DialogHost />
       </ThemeProvider>
     </RendererErrorBoundary>
   </React.StrictMode>,

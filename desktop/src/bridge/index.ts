@@ -6,7 +6,7 @@ declare global {
   interface Window { __LUMA_PLATFORM__?: string }
 }
 
-/** window.luma for Tauri. Methods not ported yet say so. */
+/** window.luma for Tauri. Every renderer API is backed by a native command or event. */
 export function createBridge(): Window["luma"] {
   const methods: Record<string, unknown> = {
     platform: window.__LUMA_PLATFORM__ ?? "linux",
@@ -20,8 +20,7 @@ export function createBridge(): Window["luma"] {
   return new Proxy(methods, {
     get(target, name) {
       if (typeof name !== "string" || name in target) return target[name as string];
-      if (name.startsWith("on")) return () => () => undefined;
-      return () => Promise.reject(new Error("Not available yet."));
+      return () => Promise.reject(new Error(`The Tauri desktop bridge does not implement ${name}.`));
     },
   }) as unknown as Window["luma"];
 }
