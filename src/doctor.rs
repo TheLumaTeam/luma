@@ -65,9 +65,118 @@ pub fn diagnose(
     if let Some(home) = home {
         checks.push(install_record(home, record));
         checks.push(desktop_app(home, lookup));
+        checks.extend(webview_runtime(home, Os::current(), &|desktop| {
+            webview_missing(desktop, lookup)
+        }));
     }
 
     checks
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Os {
+    Mac,
+    Windows,
+    Linux,
+}
+
+impl Os {
+    fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::Mac
+        } else if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Linux
+        }
+    }
+}
+
+/// Whether the desktop app's web view runtime is missing; `None` when that
+/// could not be checked.
+type WebViewProbe<'a> = &'a dyn Fn(&Path) -> Option<bool>;
+
+/// The Tauri desktop app draws its window with the system's web view:
+/// WebKitGTK 4.1 on Linux and Microsoft Edge WebView2 on Windows. macOS always
+/// has one, and older Electron releases bring their own.
+fn webview_runtime(home: &Path, os: Os, probe: WebViewProbe) -> Option<Check> {
+    if os == Os::Mac {
+        return None;
+    }
+    let bundle = fs::read_to_string(home.join("bundle.json")).ok()?;
+    let components = serde_json::from_str::<serde_json::Value>(&bundle).ok()?;
+    let tauri = components["components"]
+        .as_array()?
+        .iter()
+        .any(|component| component == "tauri-desktop");
+    if !tauri {
+        return None;
+    }
+    let (runtime, fix) = match os {
+        Os::Windows => (
+            "Microsoft Edge WebView2",
+            "install the Evergreen WebView2 Runtime from https://developer.microsoft.com/microsoft-edge/webview2/",
+        ),
+        _ => (
+            "WebKitGTK 4.1",
+            "install libwebkit2gtk-4.1-0 (Debian, Ubuntu), webkit2gtk4.1 (Fedora) or webkit2gtk-4.1 (Arch)",
+        ),
+    };
+    Some(match probe(&home.join("desktop")) {
+        Some(true) => Check::new(
+            "Web view",
+            Status::Failed,
+            format!("{runtime} is missing, so Luma Desktop cannot open; {fix}"),
+        ),
+        Some(false) => Check::new("Web view", Status::Ok, runtime),
+        None => Check::new(
+            "Web view",
+            Status::Warning,
+            format!("could not check for {runtime}"),
+        ),
+    })
+}
+
+#[cfg(windows)]
+fn webview_missing(_desktop: &Path, _lookup: Lookup) -> Option<bool> {
+    const CLIENT: &str = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+    let installed = [
+        format!(r"HKLM\SOFTWARE\WOW6432Node\{CLIENT}"),
+        format!(r"HKLM\SOFTWARE\{CLIENT}"),
+        format!(r"HKCU\Software\{CLIENT}"),
+    ]
+    .iter()
+    .any(|key| {
+        Command::new("reg")
+            .args(["query", key, "/v", "pv"])
+            .stdin(Stdio::null())
+            .output()
+            .is_ok_and(|output| {
+                let text = String::from_utf8_lossy(&output.stdout);
+                output.status.success()
+                    && text.lines().any(|line| {
+                        let mut fields = line.split_whitespace();
+                        fields.next() == Some("pv")
+                            && fields.nth(1).is_some_and(|version| version != "0.0.0.0")
+                    })
+            })
+    });
+    Some(!installed)
+}
+
+#[cfg(not(windows))]
+fn webview_missing(desktop: &Path, lookup: Lookup) -> Option<bool> {
+    let ldd = find_on_path("ldd", lookup)?;
+    let output = Command::new(ldd)
+        .arg(desktop.join("Luma"))
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    Some(text.lines().any(|line| {
+        (line.contains("libwebkit2gtk-4.1") || line.contains("libjavascriptcoregtk-4.1"))
+            && line.contains("not found")
+    }))
 }
 
 /// One line per check.
@@ -358,6 +467,47 @@ mod tests {
         let mut fixture = Fixture::healthy();
         fixture.record.luma_home = Some("/somewhere/else".into());
         assert_eq!(fixture.problems(), [("Install record", Status::Failed)]);
+    }
+
+    fn webview(fixture: &Fixture, os: Os, missing: Option<bool>) -> Option<Check> {
+        webview_runtime(&fixture.path("luma"), os, &|desktop| {
+            assert_eq!(desktop, fixture.path("luma/desktop"));
+            missing
+        })
+    }
+
+    #[test]
+    fn desktop_app_reports_missing_webview_runtime() {
+        let fixture = Fixture::healthy();
+        fixture.write(
+            "luma/bundle.json",
+            r#"{"components": ["core", "tauri-desktop"]}"#,
+        );
+        for (os, runtime) in [
+            (Os::Linux, "WebKitGTK 4.1"),
+            (Os::Windows, "Microsoft Edge WebView2"),
+        ] {
+            let missing = webview(&fixture, os, Some(true)).unwrap();
+            assert_eq!((missing.name, missing.status), ("Web view", Status::Failed));
+            assert!(missing.detail.contains(runtime), "{}", missing.detail);
+            let present = webview(&fixture, os, Some(false)).unwrap();
+            assert_eq!(present.status, Status::Ok);
+            let unknown = webview(&fixture, os, None).unwrap();
+            assert_eq!(unknown.status, Status::Warning);
+        }
+        assert!(webview(&fixture, Os::Mac, Some(true)).is_none());
+    }
+
+    #[test]
+    fn electron_releases_are_not_checked_for_a_webview_runtime() {
+        let fixture = Fixture::healthy();
+        assert!(webview(&fixture, Os::Linux, Some(true)).is_none());
+        fixture.write(
+            "luma/bundle.json",
+            r#"{"components": ["core", "electron-desktop"]}"#,
+        );
+        assert!(webview(&fixture, Os::Linux, Some(true)).is_none());
+        assert!(webview(&fixture, Os::Windows, Some(true)).is_none());
     }
 
     #[test]

@@ -542,6 +542,16 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
                 .to_owned(),
         );
         agent.add_system_context(
+            "# Pages design capability\n\n\
+             You can design and build complete web pages with the Pages workflow. When the user\n\
+             asks for a page, landing page, website, or visual web experience, discover and load\n\
+             the bundled `pages` skill with list_skills and load_skill before implementation.\n\
+             Inspect the existing workspace and preserve its stack. Build a real responsive page,\n\
+             make its controls work, and verify it with the available project checks and browser\n\
+             preview when permissions allow. Do not stop at a wireframe or a design description."
+                .to_owned(),
+        );
+        agent.add_system_context(
             "# Rich responses\n\n\
              You can combine normal prose with rich visual blocks in your final answer. When a\n\
              visual genuinely improves the answer, emit a fenced `luma` block containing exactly\n\

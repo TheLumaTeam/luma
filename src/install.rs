@@ -141,17 +141,37 @@ pub fn environment(
 ///
 /// Changes the process environment, so no other thread may be running.
 pub unsafe fn apply_environment() {
-    let Some(home) = std::env::current_exe()
-        .ok()
-        .and_then(|executable| detect_home(&executable))
-    else {
-        return;
-    };
     let record = read_record(&record_path());
-    for (key, value) in environment(&home, &record, |key| std::env::var_os(key)) {
+    let home = std::env::current_exe()
+        .ok()
+        .and_then(|executable| detect_home(&executable));
+    let variables = match home {
+        Some(home) => environment(&home, &record, |key| std::env::var_os(key)),
+        None => source_build_environment(&record, |key| std::env::var_os(key)),
+    };
+    for (key, value) in variables {
         // SAFETY: the caller guarantees that this is the only thread.
         unsafe { std::env::set_var(key, value) };
     }
+}
+
+/// For a Core built from source (`cargo build`, `npm run tauri:dev`), which is
+/// not inside an installation: it still uses the browsers the installer
+/// downloaded. Playwright's own default differs from the installer's on macOS
+/// (`~/Library/Caches` against `~/.cache`), so without this it finds none.
+pub fn source_build_environment(
+    record: &InstallRecord,
+    lookup: impl Fn(&str) -> Option<OsString>,
+) -> Vec<(&'static str, OsString)> {
+    if lookup("PLAYWRIGHT_BROWSERS_PATH").is_some() {
+        return Vec::new();
+    }
+    record
+        .browsers_path
+        .as_deref()
+        .filter(|path| Path::new(path).is_dir())
+        .map(|path| vec![("PLAYWRIGHT_BROWSERS_PATH", OsString::from(path))])
+        .unwrap_or_default()
 }
 
 fn default_browsers_path(lookup: &impl Fn(&str) -> Option<OsString>) -> Option<OsString> {
@@ -290,6 +310,49 @@ mod tests {
         let first = resolved(&home, &record, &[("PATH", "/usr/bin")]);
         let again = resolved(&home, &record, &[("PATH", first["PATH"].to_str().unwrap())]);
         assert_eq!(again["PATH"], first["PATH"]);
+    }
+
+    #[test]
+    fn a_source_build_uses_the_installed_browsers() {
+        let root = tempfile::tempdir().unwrap();
+        let browsers = root.path().join("ms-playwright");
+        fs::create_dir_all(&browsers).unwrap();
+        let record = InstallRecord {
+            browsers_path: Some(browsers.display().to_string()),
+            ..Default::default()
+        };
+        let env: HashMap<_, _> = source_build_environment(&record, |_| None)
+            .into_iter()
+            .collect();
+        assert_eq!(env.len(), 1);
+        assert_eq!(env["PLAYWRIGHT_BROWSERS_PATH"], browsers.as_os_str());
+    }
+
+    #[test]
+    fn a_source_build_keeps_its_own_browsers_setting() {
+        let root = tempfile::tempdir().unwrap();
+        let record = InstallRecord {
+            browsers_path: Some(root.path().display().to_string()),
+            ..Default::default()
+        };
+        let env = source_build_environment(&record, |key| {
+            (key == "PLAYWRIGHT_BROWSERS_PATH").then(|| OsString::from("/mine"))
+        });
+        assert!(env.is_empty());
+    }
+
+    #[test]
+    fn a_source_build_ignores_a_missing_browsers_directory() {
+        let root = tempfile::tempdir().unwrap();
+        for record in [
+            InstallRecord::default(),
+            InstallRecord {
+                browsers_path: Some(root.path().join("absent").display().to_string()),
+                ..Default::default()
+            },
+        ] {
+            assert!(source_build_environment(&record, |_| None).is_empty());
+        }
     }
 
     #[test]

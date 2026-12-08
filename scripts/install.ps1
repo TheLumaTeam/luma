@@ -257,6 +257,40 @@ function Test-Provenance([string]$Path) {
     if ($Required) { throw "LUMA_REQUIRE_ATTESTATION=1, but $Problem." }
 }
 
+# The Tauri desktop app draws its window with Microsoft Edge WebView2. Windows
+# 11 includes it; Windows 10 may not.
+$WebView2ClientKey = "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+function Test-WebView2 {
+    if ($env:LUMA_TEST_WEBVIEW2_MISSING -eq "1") { return $false }
+    foreach ($Key in "HKLM:\SOFTWARE\WOW6432Node\$WebView2ClientKey", "HKLM:\SOFTWARE\$WebView2ClientKey", "HKCU:\Software\$WebView2ClientKey") {
+        $Installed = (Get-ItemProperty -Path $Key -Name pv -ErrorAction SilentlyContinue).pv
+        if ($Installed -and $Installed -ne "0.0.0.0") { return $true }
+    }
+    return $false
+}
+
+# Installs WebView2 with Microsoft's Evergreen bootstrapper, run only when
+# Microsoft signed it. A failure explains what to do and never stops the
+# install: the luma command does not need WebView2.
+function Install-WebView2([string]$Directory) {
+    if (Test-WebView2) { return }
+    Write-Step "Installing Microsoft Edge WebView2 for Luma Desktop"
+    $Bootstrapper = Join-Path $Directory "MicrosoftEdgeWebview2Setup.exe"
+    try {
+        Get-Download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" $Bootstrapper
+        $Signature = Get-AuthenticodeSignature -LiteralPath $Bootstrapper
+        if ($Signature.Status -ne "Valid" -or $Signature.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') {
+            throw "the WebView2 installer is not signed by Microsoft ($($Signature.Status))"
+        }
+        $Process = Start-Process -FilePath $Bootstrapper -ArgumentList "/silent", "/install" -Wait -PassThru
+        if ($Process.ExitCode -ne 0) { throw "the WebView2 installer exited with code $($Process.ExitCode)" }
+        if (-not (Test-WebView2)) { throw "WebView2 is still missing after installing it" }
+    } catch {
+        Write-Warning "Luma Desktop needs Microsoft Edge WebView2, which could not be installed: $_"
+        Write-Host "Install the Evergreen WebView2 Runtime from https://developer.microsoft.com/microsoft-edge/webview2/ and open Luma Desktop again. The luma command works without it."
+    }
+}
+
 function Assert-DesktopClosed {
     $Executable = Join-Path $LumaHome "desktop\Luma.exe"
     if (Get-Process -Name "Luma" -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Executable }) {
@@ -319,6 +353,8 @@ try {
     } else {
         Write-Step "Release $Version predates installer setup; set up Luma after installing."
     }
+    # Releases before the Tauri app shipped Electron, which brings its own browser.
+    if ($Bundle.components -contains "tauri-desktop") { Install-WebView2 $Temp }
 
     $NodePlatform = "win-x64"
     $NodeArchive = "node-v$NodeVersion-$NodePlatform.zip"

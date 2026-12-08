@@ -74,7 +74,8 @@ def main() -> None:
                         "core",
                         "ink-cli",
                         "embedded-dashboard",
-                        "electron-desktop",
+                        # Installers check for WebKitGTK and WebView2.
+                        "tauri-desktop",
                         # `luma-core setup` and `install-record` are available.
                         "installer-setup",
                     ],

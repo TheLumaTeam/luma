@@ -1043,16 +1043,16 @@ html[data-theme="luma"][data-appearance="dark"]:not([data-custom-accent="true"])
 
 html[data-theme="luma"]:not([data-custom-accent="true"])[data-workspace-mode="teammates"],
 html[data-theme="luma"]:not([data-custom-accent="true"]) .luma-app-shell[data-workspace="teammates"] {
-  --luma-accent: #A94608;
-  --luma-accent-soft: #FBEBDD;
-  --luma-on-accent: #FFFFFF;
+  --luma-accent: var(--luma-teammate-accent, #A94608);
+  --luma-accent-soft: color-mix(in srgb, var(--luma-teammate-accent, #A94608) 16%, transparent);
+  --luma-on-accent: var(--luma-teammate-on-accent, #171719);
 }
 
 html[data-theme="luma"][data-appearance="dark"]:not([data-custom-accent="true"])[data-workspace-mode="teammates"],
 html[data-theme="luma"][data-appearance="dark"]:not([data-custom-accent="true"]) .luma-app-shell[data-workspace="teammates"] {
-  --luma-accent: #F0955A;
-  --luma-accent-soft: color-mix(in srgb, #F0955A 16%, transparent);
-  --luma-on-accent: #151516;
+  --luma-accent: var(--luma-teammate-accent, #F0955A);
+  --luma-accent-soft: color-mix(in srgb, var(--luma-teammate-accent, #F0955A) 16%, transparent);
+  --luma-on-accent: var(--luma-teammate-on-accent, #171719);
 }
 
 /* Match the reference's warm, paper-like sidebar and subtle active rows. */
@@ -1334,14 +1334,14 @@ html[data-theme="luma"][data-appearance="dark"]:not([data-custom-accent="true"])
 }
 
 html[data-theme="luma"][data-appearance="dark"]:not([data-custom-accent="true"]) .luma-app-shell[data-workspace="teammates"] {
-  --luma-accent: #F0955A;
-  --luma-accent-soft: color-mix(in srgb, #F0955A 16%, transparent);
-  --luma-on-accent: #FFFFFF;
+  --luma-accent: var(--luma-teammate-accent, #F0955A);
+  --luma-accent-soft: color-mix(in srgb, var(--luma-teammate-accent, #F0955A) 16%, transparent);
+  --luma-on-accent: var(--luma-teammate-on-accent, #171719);
 }
 
 html[data-theme="luma"][data-appearance="dark"]:not([data-custom-accent="true"]) .luma-app-shell[data-workspace="teammates"] .luma-primary-switcher button[data-active="true"] svg,
 html[data-theme="luma"][data-appearance="dark"]:not([data-custom-accent="true"]) .luma-app-shell[data-workspace="teammates"] .luma-primary-switcher button[data-active="true"] {
-  color: #F0955A;
+  color: var(--luma-accent);
 }
 
 html[data-theme="luma"][data-appearance="dark"]:not([data-custom-accent="true"]) .luma-app-shell[data-workspace="code"] .luma-primary-switcher button[data-active="true"] .luma-primary-switcher-icon,
@@ -1747,16 +1747,18 @@ html[data-theme="luma"][data-appearance="light"]:not([data-custom-accent="true"]
   --luma-accent-soft: #D6DFF8;
 }
 html[data-theme="luma"][data-appearance="light"]:not([data-custom-accent="true"]) .luma-app-shell[data-workspace="teammates"] {
-  --luma-accent: #A94608;
-  --luma-accent-soft: #F6DEC9;
+  --luma-accent: var(--luma-teammate-accent, #A94608);
+  --luma-accent-soft: color-mix(in srgb, var(--luma-teammate-accent, #A94608) 16%, transparent);
+  --luma-on-accent: var(--luma-teammate-on-accent, #171719);
 }
 html[data-theme="luma"][data-appearance="dark"]:not([data-custom-accent="true"]) .luma-app-shell[data-workspace="code"] {
   --luma-accent: #9DB2F8;
   --luma-accent-soft: color-mix(in srgb, #9DB2F8 16%, transparent);
 }
 html[data-theme="luma"][data-appearance="dark"]:not([data-custom-accent="true"]) .luma-app-shell[data-workspace="teammates"] {
-  --luma-accent: #C2570C;
-  --luma-accent-soft: color-mix(in srgb, #F0955A 16%, transparent);
+  --luma-accent: var(--luma-teammate-accent, #F0955A);
+  --luma-accent-soft: color-mix(in srgb, var(--luma-teammate-accent, #F0955A) 16%, transparent);
+  --luma-on-accent: var(--luma-teammate-on-accent, #171719);
 }
 
 html[data-theme="luma"] .luma-app-shell {

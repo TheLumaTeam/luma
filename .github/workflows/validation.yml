@@ -54,7 +54,10 @@ jobs:
       - name: Install Core tool dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes git ripgrep shellcheck
+          sudo apt-get install --yes \
+            git ripgrep shellcheck libwebkit2gtk-4.1-dev build-essential \
+            curl wget file libxdo-dev libssl-dev librsvg2-dev \
+            libayatana-appindicator3-dev patchelf
 
       - name: Install Dashboard dependencies
         run: npm ci --prefix dashboard --no-audit --no-fund
@@ -84,12 +87,22 @@ jobs:
         run: |
           npm run typecheck
           npm run lint
+          bun test src
 
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
 
+      - name: Check Tauri Rust formatting
+        run: cargo fmt --manifest-path desktop/src-tauri/Cargo.toml -- --check
+
       - name: Run Rust tests
         run: cargo test --locked --all-features
+
+      - name: Build Core resource for Tauri tests
+        run: cargo build --locked --release --no-default-features
+
+      - name: Run Tauri native tests
+        run: cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked
 
       - name: Run Clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
