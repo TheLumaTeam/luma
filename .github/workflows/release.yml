@@ -210,8 +210,26 @@ jobs:
           TARGET: ${{ matrix.target }}
           NODE_OPTIONS: --max-old-space-size=4096
         run: |
-          npm run tauri:build --prefix desktop
           VERSION="$(node -p "require('./desktop/package.json').version")"
+          build_args=()
+          case "$TARGET" in
+            *windows-msvc)
+              # MSI ProductVersion must be numeric (major.minor.patch.build), so a
+              # pre-release like 1.0.0-beta.4 is mapped to 1.0.0.4 for the msi target.
+              CORE="${VERSION%%[-+]*}"
+              PRE=""
+              if [[ "$VERSION" == *-* ]]; then
+                PRE="${VERSION#*-}"
+                PRE="${PRE%%+*}"
+                PRE="${PRE##*.}"
+                [[ "$PRE" =~ ^[0-9]+$ ]] || PRE=0
+              fi
+              MSI_VERSION="$CORE${PRE:+.$PRE}"
+              echo "MSI version: $MSI_VERSION"
+              build_args=(-- --config "{\"bundle\":{\"windows\":{\"wix\":{\"version\":\"$MSI_VERSION\"}}}}")
+              ;;
+          esac
+          npm run tauri:build --prefix desktop "${build_args[@]}"
           mkdir -p dist
           case "$TARGET" in
             *apple-darwin)
