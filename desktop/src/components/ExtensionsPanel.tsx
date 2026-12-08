@@ -3,6 +3,7 @@ import type { FormEvent, ReactNode } from "react";
 import type { McpServerConfig, PluginEntry } from "../../../shared/protocol";
 import McpStore from "./McpStore";
 import "./ExtensionsPanel.css";
+import { confirmAction } from "../utils/dialogs";
 
 type SkillEntry = { name: string; content: string };
 
@@ -253,7 +254,7 @@ export default function ExtensionsPanel() {
                     <div className="extensions-item-copy"><strong>{skill.name}</strong><span>Personal skill</span></div>
                     <div className="extensions-row-actions">
                       <button type="button" disabled={busy} onClick={() => { setEditingSkill(skill.name); setSkillContentDraft(skill.content); }} className="luma-btn-secondary">Edit</button>
-                      <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Delete skill ${skill.name}?`)) void run(() => window.luma.deleteSkill(skill.name)); }} className="luma-btn-ghost extensions-danger">Delete</button>
+                      <button type="button" disabled={busy} onClick={() => { void confirmAction(`Delete skill ${skill.name}?`, { confirmLabel: "Delete", danger: true }).then((confirmed) => { if (confirmed) void run(() => window.luma.deleteSkill(skill.name)); }); }} className="luma-btn-ghost extensions-danger">Delete</button>
                     </div>
                   </div>
                 ))}
@@ -308,7 +309,7 @@ export default function ExtensionsPanel() {
                     <span className={`extensions-status ${installed.enabled ? "is-enabled" : "is-disabled"}`}>{installed.enabled ? "Enabled" : "Disabled"}</span>
                     <div className="extensions-row-actions">
                       <button type="button" disabled={busy} onClick={() => void run(() => window.luma.setPluginEnabled(installed.id, !installed.enabled))} className="luma-btn-secondary">{installed.enabled ? "Disable" : "Enable"}</button>
-                      <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Uninstall ${manifest.name}?`)) void run(() => window.luma.uninstallPlugin(installed.id)); }} className="luma-btn-ghost extensions-danger">Remove</button>
+                      <button type="button" disabled={busy} onClick={() => { void confirmAction(`Uninstall ${manifest.name}?`, { confirmLabel: "Remove", danger: true }).then((confirmed) => { if (confirmed) void run(() => window.luma.uninstallPlugin(installed.id)); }); }} className="luma-btn-ghost extensions-danger">Remove</button>
                     </div>
                   </div>
                 ))}
@@ -340,7 +341,7 @@ export default function ExtensionsPanel() {
                     <div className="extensions-row-actions">
                       <button type="button" disabled={busy} onClick={() => void run(() => window.luma.setMcpEnabled(server.id, !server.enabled))} className="luma-btn-secondary">{server.enabled ? "Disable" : "Enable"}</button>
                       <button type="button" disabled={busy} onClick={() => editServer(server)} className="luma-btn-secondary">Edit</button>
-                      <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Remove MCP server ${server.name}?`)) void run(() => window.luma.removeMcp(server.id)); }} className="luma-btn-ghost extensions-danger">Remove</button>
+                      <button type="button" disabled={busy} onClick={() => { void confirmAction(`Remove MCP server ${server.name}?`, { confirmLabel: "Remove", danger: true }).then((confirmed) => { if (confirmed) void run(() => window.luma.removeMcp(server.id)); }); }} className="luma-btn-ghost extensions-danger">Remove</button>
                     </div>
                   </div>
                 ))}

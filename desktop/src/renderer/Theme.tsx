@@ -30,20 +30,20 @@ export const themes: ThemeDefinition[] = [
   {
     id: "system",
     name: "Match System",
-    description: "Follows your operating system's appearance.",
-    accent: "#78aaff",
+    description: "Luma Dark or Luma Light, following your system.",
+    accent: "#6E8BF7",
   },
   {
     id: "luma",
     name: "Luma Dark",
-    description: "Deep green-slate with per-workspace accents.",
-    accent: "#9DB2F8",
+    description: "Graphite, with Code lit cobalt and Teammates amber.",
+    accent: "#6E8BF7",
   },
   {
     id: "luma-light",
     name: "Luma Light",
-    description: "Soft paper-green surfaces with per-workspace accents.",
-    accent: "#2F55D4",
+    description: "Pale steel, with Code lit cobalt and Teammates amber.",
+    accent: "#3D5FE0",
   },
   {
     id: "midnight",

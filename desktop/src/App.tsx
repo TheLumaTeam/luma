@@ -28,9 +28,13 @@ import { useSetupStore } from "./stores/setupStore";
 
 import { useWorkspaceStore, type Chat } from "./stores/workspaceStore";
 import { MascotAvatar } from "./components/MascotAvatar";
+import { ReplyBubbles, TypingBubble } from "./components/ChatBubbles";
+import { teammateAccent } from "./utils/teammateAccent";
+import { setDeveloperMode, useDeveloperMode } from "./utils/developerMode";
 import { getMascotAppearance } from "../../shared/mascot";
 import { activityForTool, type MascotActivity } from "../../shared/mascotActivity";
 import RenameDialog from "./components/RenameDialog";
+import { alertUser, confirmAction } from "./utils/dialogs";
 import TaskRecoveryPanel from "./components/TaskRecoveryPanel";
 import InspectorResizeHandle from "./components/InspectorResizeHandle";
 import { ToolCallList } from "./components/ToolCalls";
@@ -343,6 +347,9 @@ function EditedFilesList({ tools }: { tools: Array<{ id: string; name: string; i
 }
 
 /** Whether a routine or event trigger started this run, not the user. */
+/** The core's shared-defaults record. Hidden from every teammate list. */
+const GLOBAL_AGENT_ID = "agent_global";
+
 function isBackgroundTask(task: TaskRecord) {
   return !task.parent_task_id && Boolean(task.schedule_id || task.origin_trigger_id);
 }
@@ -565,6 +572,14 @@ function SettingsIcon() {
     >
       <path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.64 5.64l1.42 1.42M16.94 16.94l1.42 1.42M18.36 5.64l-1.42 1.42M7.06 16.94l-1.42 1.42" />
       <circle cx="12" cy="12" r="3.5" />
+    </svg>
+  );
+}
+
+function FastForwardIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M4 6.2v11.6a.8.8 0 0 0 1.25.66L13 13.1V17.8a.8.8 0 0 0 1.25.66l8.2-5.8a.8.8 0 0 0 0-1.32l-8.2-5.8A.8.8 0 0 0 13 6.2v4.7L5.25 5.54A.8.8 0 0 0 4 6.2Z" />
     </svg>
   );
 }
@@ -940,6 +955,8 @@ function SettingsPanel({
                 <p className="mt-1.5 text-[11.5px] text-[var(--luma-text-muted)]">Used for your profile in the sidebar. Leave blank to use “User”.</p>
               </div>
 
+              <DeveloperModeSetting />
+
               <SettingsRow
                 title="Workspace"
                 description="Files shown in the IDE panel"
@@ -1064,8 +1081,8 @@ function SettingsPanel({
               </div>
               {gatewayBusy && <p className="mt-2 text-[11.5px] text-[var(--luma-text-muted)]">Applying gateway command…</p>}
               {gatewayError && <div className="mt-2"><ErrorNotice error={gatewayError} variant="inline" /></div>}
-              {gatewayInfo && <div className="mt-4 space-y-2 rounded-md border border-[var(--luma-border)] p-3 text-[11.5px]"><div className="luma-kicker">SERVICE PATHS</div><div><div className="text-[var(--luma-text-muted)]">Control endpoint</div><div className="break-all font-mono text-[var(--luma-text-secondary)]">{gatewayInfo.endpoint}</div></div><div><div className="text-[var(--luma-text-muted)]">Runtime database</div><div className="break-all font-mono text-[var(--luma-text-secondary)]">{gatewayInfo.runtimeDatabase}</div></div><div><div className="text-[var(--luma-text-muted)]">Log file</div><div className="break-all font-mono text-[var(--luma-text-secondary)]">{gatewayInfo.logFile}</div></div></div>}
-              <div className="mt-4"><div className="mb-2 flex items-center justify-between"><h3 className="luma-kicker">RECENT LOGS</h3><div className="flex gap-2"><button type="button" onClick={() => void window.luma.getGatewayLogs(100).then(setGatewayLogs).catch((reason: unknown) => setGatewayError(reason instanceof Error ? reason.message : String(reason)))} className="luma-inspector-action is-ghost">Refresh logs</button><button type="button" onClick={() => void window.luma.openGatewayLog()} className="luma-inspector-action is-ghost">Open log file</button></div></div><pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-md border border-[var(--luma-border)] bg-[var(--luma-bg)] p-2 font-mono text-[11.5px] leading-4 text-[var(--luma-text-muted)]">{gatewayLogs || "No gateway log output yet."}</pre></div>
+              {gatewayInfo && <div className="mt-4 space-y-2 rounded-md border border-[var(--luma-border)] p-3 text-[11.5px]"><div className="luma-kicker">Service paths</div><div><div className="text-[var(--luma-text-muted)]">Control endpoint</div><div className="break-all font-mono text-[var(--luma-text-secondary)]">{gatewayInfo.endpoint}</div></div><div><div className="text-[var(--luma-text-muted)]">Runtime database</div><div className="break-all font-mono text-[var(--luma-text-secondary)]">{gatewayInfo.runtimeDatabase}</div></div><div><div className="text-[var(--luma-text-muted)]">Log file</div><div className="break-all font-mono text-[var(--luma-text-secondary)]">{gatewayInfo.logFile}</div></div></div>}
+              <div className="mt-4"><div className="mb-2 flex items-center justify-between"><h3 className="luma-kicker">Recent logs</h3><div className="flex gap-2"><button type="button" onClick={() => void window.luma.getGatewayLogs(100).then(setGatewayLogs).catch((reason: unknown) => setGatewayError(reason instanceof Error ? reason.message : String(reason)))} className="luma-inspector-action is-ghost">Refresh logs</button><button type="button" onClick={() => void window.luma.openGatewayLog()} className="luma-inspector-action is-ghost">Open log file</button></div></div><pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-md border border-[var(--luma-border)] bg-[var(--luma-bg)] p-2 font-mono text-[11.5px] leading-4 text-[var(--luma-text-muted)]">{gatewayLogs || "No gateway log output yet."}</pre></div>
             </>
           )}
           {section === "providers" && <ProviderSettings onChangeModel={onChangeModel} />}
@@ -1074,6 +1091,19 @@ function SettingsPanel({
         </div>
       </div>
     </>
+  );
+}
+
+function DeveloperModeSetting() {
+  const developer = useDeveloperMode();
+  return (
+    <label className="mb-3 flex cursor-pointer items-start justify-between gap-4 border-b border-[var(--luma-border)] pb-4">
+      <span className="min-w-0">
+        <span className="block text-[12px] font-medium text-[var(--luma-text)]">Developer mode</span>
+        <span className="mt-0.5 block text-[11.5px] leading-5 text-[var(--luma-text-muted)]">Show commands, file paths, code and raw data for each step in chats. When off, steps are described in plain words.</span>
+      </span>
+      <input type="checkbox" className="mt-0.5 shrink-0" checked={developer} onChange={(event) => setDeveloperMode(event.target.checked)} />
+    </label>
   );
 }
 
@@ -1525,7 +1555,7 @@ function Sidebar({ mode, onOpenChat, onOpenTeammates, onProjectFolderChange, tea
   }
 
   async function handleDeleteChat(chat: Chat) {
-    if (!window.confirm(`Delete “${chat.title}”?`)) {
+    if (!(await confirmAction(`Delete “${chat.title}”?`, { confirmLabel: "Delete", danger: true }))) {
       return;
     }
 
@@ -1539,11 +1569,11 @@ function Sidebar({ mode, onOpenChat, onOpenTeammates, onProjectFolderChange, tea
         result = await window.luma.runCommand("history_delete", chat.id);
       }
       if (!/^Deleted chat|not found/i.test(result)) {
-        window.alert(result || "The conversation could not be deleted.");
+        await alertUser(result || "The conversation could not be deleted.");
         return;
       }
     } catch (error) {
-      window.alert(error instanceof Error ? error.message : String(error));
+      await alertUser(error instanceof Error ? error.message : String(error));
       return;
     }
 
@@ -1554,8 +1584,8 @@ function Sidebar({ mode, onOpenChat, onOpenTeammates, onProjectFolderChange, tea
     setRenaming({ kind: "project", id: projectId, value: currentName });
   }
 
-  function handleDeleteProject(projectId: string, currentName: string) {
-    if (!window.confirm(`Delete project “${currentName}”? Chats stay in history.`)) {
+  async function handleDeleteProject(projectId: string, currentName: string) {
+    if (!(await confirmAction(`Delete project “${currentName}”? Chats stay in history.`, { confirmLabel: "Delete", danger: true }))) {
       return;
     }
 
@@ -1568,7 +1598,7 @@ function Sidebar({ mode, onOpenChat, onOpenTeammates, onProjectFolderChange, tea
       if (result.canceled || !result.path) return;
       await onProjectFolderChange(project.id, result.path);
     } catch (error) {
-      window.alert(error instanceof Error ? error.message : String(error));
+      await alertUser(error instanceof Error ? error.message : String(error));
     }
   }
 
@@ -1597,7 +1627,7 @@ function Sidebar({ mode, onOpenChat, onOpenTeammates, onProjectFolderChange, tea
           Code
         </button>
         <button type="button" aria-current={mode === "teammates" ? "page" : undefined} data-active={mode === "teammates"} onClick={onOpenTeammates}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="9" cy="10" r="5" /><circle cx="15" cy="14" r="5" /></svg>
+          <span className="luma-primary-switcher-mascot" aria-hidden="true"><MascotAvatar seed="luma-teammates" mascot="sprout" size={18} /></span>
           Teammates
         </button>
       </nav>
@@ -2082,38 +2112,21 @@ function AgentMessageView({
   onAction?: (prompt: string) => void;
 }) {
   if (role === "error") return <ErrorNotice key={String(detailsExpanded)} error={content} detailsOpen={detailsExpanded} />;
+  if (role === "user") {
+    return (
+      <div className="luma-message-row is-user">
+        <div className="luma-bubble is-me whitespace-pre-wrap">{content}</div>
+      </div>
+    );
+  }
   return (
-    <div
-      className={`luma-message-row flex gap-3 ${role === "user" ? "is-user" : "is-assistant"}`}
-    >
-      {role === "assistant" && (
-        <div
-          className="luma-message-mark mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center text-[var(--luma-accent)]"
-        >
-          <LumaMark />
-        </div>
-      )}
-
-      <div
-        className={`
-          luma-message-content max-w-[760px]
-          text-[12px]
-          leading-5
-          ${
-            role === "user"
-              ? `
-                whitespace-pre-wrap
-                text-[var(--luma-text)]
-              `
-              : "text-[var(--luma-text-secondary)] prose prose-sm prose-invert max-w-none"
-          }
-        `}
-      >
-        {role === "assistant" ? (
-          <RichResponse content={content} onAction={onAction} />
-        ) : (
-          <span>{content}</span>
-        )}
+    <div className="luma-message-row is-assistant">
+      <div className="luma-message-mark flex items-center justify-center" aria-hidden="true">
+        <LumaMark />
+      </div>
+      <div className="luma-message-content luma-message-bubbles">
+        {/* Code replies stream in as they're written, so bubbles show at once. */}
+        <ReplyBubbles id="" content={content} animate={false} render={(chunk) => <RichResponse content={chunk} onAction={onAction} />} />
       </div>
     </div>
   );
@@ -2141,7 +2154,7 @@ function ToolActivity({
       <button type="button" aria-expanded={expanded} onClick={onToggle} className="luma-tool-group-trigger">
         <svg className="luma-tool-chevron" data-expanded={expanded} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
         <span>{toolActivitySummary(tools)}{errorCount > 0 ? ` · ${errorCount} failed` : ""}</span>
-        <span className="luma-tool-group-count">{tools.length} {tools.length === 1 ? "tool" : "tools"}</span>
+        <span className="luma-tool-group-count">{tools.length} {tools.length === 1 ? "step" : "steps"}</span>
       </button>
       {expanded && <div className="luma-tool-group-content">
         {uniqueEditedFiles.length > 0 && <EditedFilesList tools={tools} />}
@@ -2640,7 +2653,7 @@ function AgentView({ onChangeModel, sendWithEnter, onSendWithEnterChange, autoSc
       const latest = [...messages].reverse().find((message) => message.role === "assistant");
       if (!latest) return;
       void navigator.clipboard.writeText(latest.content).catch((error: unknown) => {
-        window.alert(error instanceof Error ? error.message : "Could not access the system clipboard.");
+        void alertUser(error instanceof Error ? error.message : "Could not access the system clipboard.");
       });
     };
     window.addEventListener("luma:copy-last-response", copyLatestResponse);
@@ -3155,7 +3168,7 @@ function IDEView({
   }, [visible, saveFile]);
 
   const chooseWorkspace = async () => {
-    if (dirty && !window.confirm("Discard unsaved changes before opening another workspace?")) return;
+    if (dirty && !(await confirmAction("Discard unsaved changes before opening another workspace?", { confirmLabel: "Discard", danger: true }))) return;
     try {
       const changed = await onChooseWorkspace();
       if (!changed) return;
@@ -3166,8 +3179,8 @@ function IDEView({
     }
   };
 
-  const selectFile = (path: string) => {
-    if (dirty && !window.confirm("Discard unsaved changes in the current file?")) return;
+  const selectFile = async (path: string) => {
+    if (dirty && !(await confirmAction("Discard unsaved changes in the current file?", { confirmLabel: "Discard", danger: true }))) return;
     onFileSelect(path);
   };
 
@@ -3582,7 +3595,7 @@ function CodeInspector({ workspacePath, onOpenFile }: {
   async function revertSelected() {
     const file = files.find((item) => item.path === selected);
     if (!file || file.kind === "untracked" || file.kind === "added" || file.kind === "renamed" || busy) return;
-    const confirmed = window.confirm(`Discard changes to ${file.path}? This restores that tracked file from HEAD.`);
+    const confirmed = await confirmAction(`Discard changes to ${file.path}? This restores that tracked file from HEAD.`, { confirmLabel: "Discard", danger: true });
     if (!confirmed) return;
     setBusy(true);
     setError("");
@@ -3675,6 +3688,8 @@ function taskUsageLabel(summary: UsageSummary | null, taskId: string): string {
 function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWithEnter, onSendWithEnterChange, autoScrollToLatest, onAutoScrollToLatestChange, showToolActivity, onShowToolActivityChange, onOpenSettings, titlebarStatus, onTitlebarStatusSettled }: { onSidebarChange: (sidebar: React.ReactNode) => void; onOpenFile: (path: string) => void; onHandoffToCode: (prompt: string) => void; sendWithEnter: boolean; onSendWithEnterChange: (value: boolean) => void; autoScrollToLatest: boolean; onAutoScrollToLatestChange: (value: boolean) => void; showToolActivity: boolean; onShowToolActivityChange: (value: boolean) => void; onOpenSettings: () => void; titlebarStatus: TitlebarStatus | null; onTitlebarStatusSettled: () => void }) {
   const [selectedGroupId, setSelectedGroupId] = useState("");
   const [agents, setAgents] = useState<AgentRecord[]>([]);
+  // Replies that land after the chat opened arrive bubble by bubble; older ones show at once.
+  const historyOpenedAt = useRef(Date.now() / 1000);
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const [runtimeEvents, setRuntimeEvents] = useState<RuntimeEvent[]>([]);
   const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null);
@@ -3697,6 +3712,8 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
     try { return window.localStorage.getItem("luma.selected-teammate") ?? ""; }
     catch { return ""; }
   });
+  const selectedAgentIdRef = useRef(selectedAgentId);
+  selectedAgentIdRef.current = selectedAgentId;
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(() => {
     try { return window.localStorage.getItem("luma.selected-teammate-conversation"); }
     catch { return null; }
@@ -3872,11 +3889,17 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
     if (refreshing.current) { refreshAgain.current = true; return; }
     refreshing.current = true;
     try {
-      const [nextAgents, nextApprovals, nextSchedules] = await Promise.all([
+      const [allAgents, nextApprovals, nextSchedules] = await Promise.all([
         window.luma.getAgents(), window.luma.getApprovals(), window.luma.getSchedules(),
       ]);
-      const nextSelectedAgentId = selectedAgentId && nextAgents.some((agent) => agent.id === selectedAgentId)
-        ? selectedAgentId : nextAgents.find((agent) => agent.kind === "teammates")?.id ?? nextAgents[0]?.id ?? "";
+      // The core keeps a Global record as the store for shared memory and
+      // defaults. It is not a teammate you talk to, so the app never lists it.
+      const nextAgents = allAgents.filter((agent) => agent.id !== GLOBAL_AGENT_ID);
+      // Read the selection through a ref: a caller may have just selected a
+      // teammate (one it created, say) that this render's closure hasn't seen.
+      const currentAgentId = selectedAgentIdRef.current;
+      const nextSelectedAgentId = currentAgentId && nextAgents.some((agent) => agent.id === currentAgentId)
+        ? currentAgentId : nextAgents.find((agent) => agent.kind === "teammates")?.id ?? nextAgents[0]?.id ?? "";
       // Keep the complete task set so parent conversations can render durable
       // child-task handoffs even though each child belongs to another Teammate.
       const nextTasks = await window.luma.getTasks();
@@ -3980,6 +4003,16 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
   }, [selectedAgentId, inspectorVisible, inspectorTab, memoryRevision]);
 
   const selectedAgent = agents.find((agent) => agent.id === selectedAgentId) ?? null;
+
+  // The workspace accent follows the teammate you're talking to.
+  const accentColor = selectedAgent && !selectedGroupId ? getMascotAppearance(selectedAgent.configuration.mascot || "auto", selectedAgent.name).color : null;
+  useEffect(() => {
+    const root = document.documentElement.style;
+    const accent = accentColor ? teammateAccent(accentColor) : null;
+    const names = ["--teammate-accent-dark", "--teammate-on-dark", "--teammate-accent-light", "--teammate-on-light"] as const;
+    if (!accent) { names.forEach((name) => root.removeProperty(name)); return; }
+    [accent.dark, accent.onDark, accent.light, accent.onLight].forEach((value, index) => root.setProperty(names[index], value));
+  }, [accentColor]);
   const agentTasks = useMemo(() => tasks.filter((task) => task.agent_id === selectedAgentId), [tasks, selectedAgentId]);
   const inspectorActiveTasks = agentTasks.filter((task) => ["queued", "running", "waiting_for_approval", "waiting_for_input", "paused"].includes(task.status));
   const inspectorCompletedTasks = agentTasks.filter((task) => ["completed", "failed", "cancelled", "interrupted"].includes(task.status)).sort((left, right) => right.created_at - left.created_at);
@@ -4515,21 +4548,23 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
                       {sender ? <div className="rounded-md border border-[var(--luma-border)] px-3 py-2"><div className="mb-1 text-[11.5px] font-semibold text-[var(--luma-text-muted)]">From {sender}{silent ? " · no reply needed" : ""}</div><p className="whitespace-pre-wrap break-words text-[12px] leading-6">{task.request}</p></div>
                         : background && <div className="text-center text-[11.5px] text-[var(--luma-text-muted)]">Routine · {task.title}</div>}
                       {!background && task.request !== "" && <div className="luma-teammate-user-row flex w-full justify-end"><MessageTime seconds={task.created_at} /><div className="luma-teammate-user-message px-3 py-2" aria-label="You"><p className="whitespace-pre-wrap break-words text-[12px] leading-6">{task.request}</p></div></div>}
-                      {!silent && <div className="luma-teammate-assistant-message flex items-start gap-3"><MascotAvatar seed={selectedAgent.name} mascot={selectedAgent.configuration.mascot} size={38} activity={activity} /><div className="min-w-0 flex-1 pt-0.5"><div className="mb-1 flex items-center gap-2 text-[11.5px] font-semibold text-[var(--luma-text-muted)]">{selectedAgent.name}<span className="font-normal normal-case tracking-normal">{task.parent_task_id ? "· delegated" : ""} {task.status === "running" ? "· working" : task.status === "queued" ? "· queued" : task.status === "waiting_for_approval" ? "· needs approval" : task.status === "waiting_for_input" ? "· needs your answer" : ""}</span><MessageTime seconds={task.updated_at} /></div><div className="luma-teammate-assistant-bubble space-y-2">
+                      {!silent && <div className="luma-teammate-assistant-message flex items-start gap-3"><MascotAvatar seed={selectedAgent.name} mascot={selectedAgent.configuration.mascot} size={30} activity={activity} /><div className="min-w-0 flex-1 pt-0.5"><div className="mb-1 flex items-center gap-2 text-[11.5px] font-semibold text-[var(--luma-text-muted)]">{selectedAgent.name}<span className="font-normal normal-case tracking-normal">{task.parent_task_id ? "· delegated" : ""} {task.status === "running" ? "· working" : task.status === "queued" ? "· queued" : task.status === "waiting_for_approval" ? "· needs approval" : task.status === "waiting_for_input" ? "· needs your answer" : ""}</span><MessageTime seconds={task.updated_at} /></div><div className="luma-teammate-assistant-bubble space-y-2">
                         {timeline.map((segment) => segment.kind === "tools" ? (
                           <details key={segment.id} className="luma-tool-group luma-task-tool-group">
                             <summary className="luma-tool-group-trigger">
                               <svg className="luma-tool-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
                               <span>{summarizeActivity(segment.tools, task.status === "running" && segment === timeline[timeline.length - 1])}</span>
-                              <span className="luma-tool-group-count">{segment.tools.length} {segment.tools.length === 1 ? "tool" : "tools"}</span>
+                              <span className="luma-tool-group-count">{segment.tools.length} {segment.tools.length === 1 ? "step" : "steps"}</span>
                             </summary>
                             <div className="space-y-2"><EditedFilesList tools={segment.tools} /><ToolCallList tools={segment.tools} /></div>
                           </details>
-                        ) : segment.kind === "handoff" ? <div key={segment.id} className="rounded-md border border-[var(--luma-border)] px-2.5 py-2 text-[12px]"><div className="mb-1 text-[11.5px] font-semibold text-[var(--luma-text-muted)]">To {segment.to}</div><p className="whitespace-pre-wrap break-words leading-5">{segment.content}</p></div> : segment.kind === "user" ? <div key={segment.id} className="luma-teammate-user-row flex w-full justify-end"><div className="luma-teammate-user-message px-3 py-2" aria-label="You">{!segment.delivered && <div className="mb-1 text-[11.5px] font-semibold text-[var(--luma-text-muted)]">{["queued", "running", "waiting_for_approval"].includes(task.status) ? "Sending" : "Not delivered"}</div>}<p className="whitespace-pre-wrap break-words text-[12px] leading-6">{segment.content}</p></div></div> : <div key={segment.id} className="text-[12px] leading-6"><RichResponse content={segment.content} onAction={(prompt) => void runRichResponseAction(task, prompt)} /></div>)}
+                        ) : segment.kind === "handoff" ? <div key={segment.id} className="rounded-md border border-[var(--luma-border)] px-2.5 py-2 text-[12px]"><div className="mb-1 text-[11.5px] font-semibold text-[var(--luma-text-muted)]">To {segment.to}</div><p className="whitespace-pre-wrap break-words leading-5">{segment.content}</p></div> : segment.kind === "user" ? <div key={segment.id} className="luma-teammate-user-row flex w-full justify-end"><div className="luma-teammate-user-message px-3 py-2" aria-label="You">{!segment.delivered && <div className="mb-1 text-[11.5px] font-semibold text-[var(--luma-text-muted)]">{["queued", "running", "waiting_for_approval"].includes(task.status) ? "Sending" : "Not delivered"}</div>}<p className="whitespace-pre-wrap break-words text-[12px] leading-6">{segment.content}</p></div></div> : <ReplyBubbles key={segment.id} id={`${task.id}:${segment.id}`} content={segment.content} animate={task.updated_at > historyOpenedAt.current} render={(chunk) => <RichResponse content={chunk} onAction={(prompt) => void runRichResponseAction(task, prompt)} />} />)}
+                        {task.status === "running" && timeline.length > 0 && timeline[timeline.length - 1].kind !== "text" && <TypingBubble />}
                         <TaskQuestionCard task={task} name={selectedAgent.name} busy={busy} onAnswer={answerTaskQuestion} />
                         {approvals.filter((approval) => approval.task_id === task.id || tasks.some((child) => child.id === approval.task_id && child.parent_task_id === task.id)).map((approval) => <ApprovalCard key={approval.id} approval={approval} teammate={agents.find((agent) => agent.id === approval.agent_id)?.name ?? "A teammate"} busy={busy} onResolve={(allowed) => void perform(() => window.luma.resolveApproval(approval.id, allowed))} />)}
                         {!hasAnswer && timeline.length === 0 && task.status === "failed" && <TeammateFailure error={task.error} onChangeModel={() => setModelPickerOpen(true)} />}
-                        {!hasAnswer && timeline.length === 0 && task.status !== "waiting_for_input" && task.status !== "failed" && task.status !== "paused" && <div className="text-[12px] text-[var(--luma-text-muted)]">{task.status === "completed" ? "No text response was recorded for this task." : task.error ?? (task.status === "cancelled" ? "Cancelled." : "Thinking…")}</div>}
+                        {!hasAnswer && timeline.length === 0 && (task.status === "running" || task.status === "queued") && !task.error && <TypingBubble label={task.status === "queued" ? "Queued" : "Typing"} />}
+                        {!hasAnswer && timeline.length === 0 && task.status !== "waiting_for_input" && task.status !== "failed" && task.status !== "paused" && !((task.status === "running" || task.status === "queued") && !task.error) && <div className="text-[12px] text-[var(--luma-text-muted)]">{task.status === "completed" ? "No text response was recorded for this task." : task.error ?? (task.status === "cancelled" ? "Cancelled." : "Thinking…")}</div>}
                         {task.status === "failed" || task.status === "interrupted" ? <button type="button" disabled={recoveryLoading} onClick={() => toggleTaskRecovery(task.id, "chat")} className="luma-btn-ghost mt-2">{recoveryTaskId === task.id && recoveryOrigin === "chat" ? "Hide recovery" : "Review recovery"}</button> : null}
                         {task.status === "paused" && renderPausedActions(task, "chat")}
                         {recoveryTaskId === task.id && recoveryOrigin === "chat" && renderRecoveryPanel(task.id)}
@@ -4632,6 +4667,15 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
                     }} placeholder={steerableTask?.status === "waiting_for_input" ? `Answer ${selectedAgent.name} in your own words…` : steerableTask ? `Add something while ${selectedAgent.name} works…` : `Message ${selectedAgent.name}…`} maxHeight={88} />
                     <TeammateModelDropdown key={`${selectedAgent.id}:${selectedAgent.configuration.provider}:${selectedAgent.configuration.endpoint}`} agent={selectedAgent} onChanged={() => void refresh()} onOpenAdvanced={() => setModelPickerOpen(true)} />
                     <ComposerQuickSettings sendWithEnter={sendWithEnter} onSendWithEnterChange={onSendWithEnterChange} autoScrollToLatest={autoScrollToLatest} onAutoScrollToLatestChange={onAutoScrollToLatestChange} showToolActivity={showToolActivity} onShowToolActivityChange={onShowToolActivityChange} onOpenSettings={onOpenSettings} showCodeOptions={false} />
+                    <button
+                      type="button"
+                      className="luma-teammate-auto-mode"
+                      aria-label="Auto mode"
+                      aria-pressed={selectedAgent.configuration.auto_mode === true}
+                      title={selectedAgent.configuration.auto_mode ? `Auto mode is on: ${selectedAgent.name} runs shell commands judged safe without asking. Click to turn off.` : `Auto mode: let ${selectedAgent.name} run shell commands judged safe without asking. Everything else still asks.`}
+                      disabled={busy}
+                      onClick={() => void perform(() => saveAgentConfiguration({ ...selectedAgent.configuration, auto_mode: !selectedAgent.configuration.auto_mode }))}
+                    ><FastForwardIcon /></button>
                     <span className="luma-teammate-composer-shortcut">{sendHint(sendWithEnter)}</span>
                     {activeComposerTaskId && !hasMentionRoute && <button type="button" aria-label="Stop current task" title="Stop current task" disabled={busy || stoppingTaskId === activeComposerTaskId || cancellingTasks.includes(activeComposerTaskId)} onClick={() => {
                       const taskId = activeComposerTaskId;
@@ -4653,13 +4697,13 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
                     <MascotAvatar seed={selectedAgent.name} mascot={selectedAgent.configuration.mascot} size={44} />
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2"><h3 className="truncate text-[15px] font-semibold">{selectedAgent.name}</h3><span className="luma-settings-status" data-status={selectedAgent.status}>{agentStatusLabel(selectedAgent.status)}</span></div>
-                      <p>{selectedAgent.id === "agent_global" ? "Global teammate. " : ""}Updated {new Date(selectedAgent.updated_at * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</p>
+                      <p>Updated {new Date(selectedAgent.updated_at * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</p>
                     </div>
                   </div>
                   <div className="luma-teammate-settings-actions">
                     {selectedAgent.status === "paused" || selectedAgent.status === "stopped" ? <button type="button" disabled={busy} onClick={() => void perform(() => window.luma.setAgentStatus(selectedAgent.id, "idle"))} className="luma-btn-ghost">{selectedAgent.status === "stopped" ? "Enable" : "Resume"}</button> : <button type="button" disabled={busy || selectedAgent.status === "active" || selectedAgent.status === "waiting"} onClick={() => void perform(() => window.luma.setAgentStatus(selectedAgent.id, "paused"))} className="luma-btn-ghost">Pause</button>}
-                    <button type="button" disabled={busy || selectedAgent.status === "stopped" || selectedAgent.status === "active" || selectedAgent.status === "waiting"} onClick={() => { if (window.confirm(`Stop ${selectedAgent.name}?`)) void perform(() => window.luma.setAgentStatus(selectedAgent.id, "stopped")); }} className="luma-btn-ghost danger">Stop</button>
-                    {selectedAgent.id !== "agent_global" && <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Delete ${selectedAgent.name}? Completed task history, schedules, approvals and agent-scoped memory will be deleted. Cancel active tasks first.`)) void perform(async () => { await window.luma.deleteAgent(selectedAgent.id); }); }} className="luma-btn-ghost danger">Delete teammate</button>}
+                    <button type="button" disabled={busy || selectedAgent.status === "stopped" || selectedAgent.status === "active" || selectedAgent.status === "waiting"} onClick={() => { const agent = selectedAgent; void confirmAction(`Stop ${agent.name}?`, { confirmLabel: "Stop", danger: true }).then((confirmed) => { if (confirmed) void perform(() => window.luma.setAgentStatus(agent.id, "stopped")); }); }} className="luma-btn-ghost danger">Stop</button>
+                    {selectedAgent.id !== "agent_global" && <button type="button" disabled={busy} onClick={() => { const agent = selectedAgent; void confirmAction(`Delete ${agent.name}? Completed task history, schedules, approvals and agent-scoped memory will be deleted. Cancel active tasks first.`, { confirmLabel: "Delete", danger: true }).then((confirmed) => { if (confirmed) void perform(async () => { await window.luma.deleteAgent(agent.id); }); }); }} className="luma-btn-ghost danger">Delete teammate</button>}
                   </div>
                 </header>
 
@@ -4692,8 +4736,8 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
 
                     <section data-settings-section="model" className="luma-settings-section">
                       <div className="luma-settings-section-heading"><div><h2>Model</h2><p>Choose a model override for this teammate. Empty values inherit the global model.</p></div></div>
-                      <div className="luma-settings-model-choice"><div><strong>{modelNameDraft || "Global model"}</strong><p>{modelProviderDraft || "Inherited provider"}{modelEndpointDraft ? ` · ${modelEndpointDraft}` : " · Using global endpoint"}</p></div><button type="button" onClick={() => setModelPickerOpen(true)} className="luma-btn-secondary">Choose model…</button></div>
-                      <div className="luma-settings-inherit-note"><span className="luma-settings-inherit-mark">↳</span><div><strong>{modelProviderDraft || modelNameDraft || modelEndpointDraft ? "Custom model configuration" : "Using global model"}</strong><p>{modelProviderDraft || modelNameDraft || modelEndpointDraft ? "One or more values override the global model configuration." : "This teammate follows the provider and model selected in global settings."}</p></div><button type="button" className="luma-inspector-action is-ghost" disabled={busy || (!modelProviderDraft && !modelNameDraft && !modelEndpointDraft)} onClick={() => { setModelProviderDraft(""); setModelNameDraft(""); setModelEndpointDraft(""); void perform(() => saveAgentConfiguration({ ...selectedAgent.configuration, provider: null, model: null, endpoint: null })); }}>Reset overrides</button></div>
+                      <div className="luma-settings-model-choice"><div><strong>{modelNameDraft || "Default model"}</strong><p>{modelProviderDraft || "Inherited provider"}{modelEndpointDraft ? ` · ${modelEndpointDraft}` : " · Using global endpoint"}</p></div><button type="button" onClick={() => setModelPickerOpen(true)} className="luma-btn-secondary">Choose model…</button></div>
+                      <div className="luma-settings-inherit-note"><span className="luma-settings-inherit-mark">↳</span><div><strong>{modelProviderDraft || modelNameDraft || modelEndpointDraft ? "Custom model configuration" : "Using your default model"}</strong><p>{modelProviderDraft || modelNameDraft || modelEndpointDraft ? "One or more values override the global model configuration." : "This teammate uses the provider and model set in Settings."}</p></div><button type="button" className="luma-inspector-action is-ghost" disabled={busy || (!modelProviderDraft && !modelNameDraft && !modelEndpointDraft)} onClick={() => { setModelProviderDraft(""); setModelNameDraft(""); setModelEndpointDraft(""); void perform(() => saveAgentConfiguration({ ...selectedAgent.configuration, provider: null, model: null, endpoint: null })); }}>Reset overrides</button></div>
                       <div className="luma-settings-form-grid">
                         <label>Provider ID<input value={modelProviderDraft} onChange={(event) => setModelProviderDraft(event.target.value)} className="luma-input" placeholder="Inherit global provider" /></label>
                         <label>Model ID<input value={modelNameDraft} onChange={(event) => setModelNameDraft(event.target.value)} className="luma-input" placeholder="Inherit global model" /></label>
@@ -4712,8 +4756,8 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
 
                     <section data-settings-section="access" className="luma-settings-section">
                       <div className="luma-settings-section-heading"><div><h2>Tools & access</h2><p>Control what this teammate can use and where it is allowed to work.</p></div></div>
-                      {selectedAgent.id !== "agent_global" && <div className="luma-settings-toggle-row"><div><strong>Inherit global context</strong><p>Use the global teammate's skills, memory, connectors, and shared capabilities.</p></div><input type="checkbox" checked={selectedAgent.configuration.use_global_context} onChange={(event) => void perform(() => saveAgentConfiguration({ ...selectedAgent.configuration, use_global_context: event.target.checked, ...(event.target.checked ? { skills: [] } : {}) }))} aria-label="Inherit global context" /></div>}
-                      {selectedAgent.configuration.use_global_context && selectedAgent.id !== "agent_global" && <div className="luma-settings-inherit-note"><span className="luma-settings-inherit-mark">↳</span><div><strong>Inherited from Global</strong><p>Skills, memory, and connectors are shared. Turn inheritance off to assign skills independently.</p></div></div>}
+                      <div className="luma-settings-toggle-row"><div><strong>Use shared skills, memory and connectors</strong><p>Share what you've set up for Luma with this teammate.</p></div><input type="checkbox" checked={selectedAgent.configuration.use_global_context} onChange={(event) => void perform(() => saveAgentConfiguration({ ...selectedAgent.configuration, use_global_context: event.target.checked, ...(event.target.checked ? { skills: [] } : {}) }))} aria-label="Use shared skills, memory and connectors" /></div>
+                      {selectedAgent.configuration.use_global_context && <div className="luma-settings-inherit-note"><span className="luma-settings-inherit-mark">↳</span><div><strong>Shared with every teammate</strong><p>Skills, memory, and connectors are shared. Turn inheritance off to assign skills independently.</p></div></div>}
                       <div className="luma-settings-toggle-row"><div><strong>Internet access</strong><p>Allow web search and fetching public webpages. External changes still require approval.</p></div><input type="checkbox" checked={selectedAgent.configuration.network_access ?? true} onChange={(event) => { const enabled = event.target.checked; void perform(() => saveAgentConfiguration({ ...selectedAgent.configuration, network_access: enabled, permissions: { ...selectedAgent.configuration.permissions, allow_network: enabled } })); }} aria-label="Internet access" /></div>
                       {!selectedAgent.configuration.use_global_context && <label className="luma-settings-field">Assigned skills <input value={skillsDraft} onChange={(event) => setSkillsDraft(event.target.value)} className="luma-input" placeholder="research, writing, planning" /><small>Separate skill names with commas. Installed skills are discovered by the runtime.</small></label>}
                       <div className="luma-settings-save-row"><span>Tool allowlists, workspace grants, and execution limits are available in Advanced.</span><button type="button" disabled={busy || (selectedAgent.configuration.use_global_context ? selectedAgent.configuration.skills.length === 0 : skillsDraft === selectedAgent.configuration.skills.join(", "))} onClick={() => void perform(() => saveAgentConfiguration({ ...selectedAgent.configuration, skills: selectedAgent.configuration.use_global_context ? [] : [...new Set(skillsDraft.split(",").map((skill) => skill.trim()).filter(Boolean))] }))} className="luma-btn-secondary">Save skills</button></div>
@@ -4848,7 +4892,7 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
               const toolFailures = toolFinished.filter((event) => event.data?.failed).length;
               const completionRate = terminal.length ? Math.round((completed / terminal.length) * 100) : null;
               const toolSuccessRate = toolFinished.length ? Math.round(((toolFinished.length - toolFailures) / toolFinished.length) * 100) : null;
-              return <section><h3>Agent evaluation</h3><p className="mb-1 text-[11.5px] leading-5 text-[var(--luma-text-muted)]">A scorecard from persisted task outcomes and tool events. It measures operational reliability, not the quality of generated answers.</p><p className="mb-3 text-[11.5px] text-[var(--luma-text-muted)]">Model · {selectedAgent?.configuration.provider ?? "Global provider"} / {selectedAgent?.configuration.model ?? "Global model"}</p>
+              return <section><h3>Agent evaluation</h3><p className="mb-1 text-[11.5px] leading-5 text-[var(--luma-text-muted)]">A scorecard from persisted task outcomes and tool events. It measures operational reliability, not the quality of generated answers.</p><p className="mb-3 text-[11.5px] text-[var(--luma-text-muted)]">Model · {selectedAgent?.configuration.provider ?? "Default provider"} / {selectedAgent?.configuration.model ?? "Default model"}</p>
                 <div className="grid grid-cols-2 gap-2">
                   <div className="luma-inspector-task is-stacked"><span className="luma-inspector-task-subtitle">Task completion</span><strong className="text-lg">{completionRate === null ? "—" : `${completionRate}%`}</strong><span className="luma-inspector-task-subtitle">{completed} of {terminal.length} finished</span></div>
                   <div className="luma-inspector-task is-stacked"><span className="luma-inspector-task-subtitle">Tool success</span><strong className="text-lg">{toolSuccessRate === null ? "—" : `${toolSuccessRate}%`}</strong><span className="luma-inspector-task-subtitle">{toolFinished.length - toolFailures} of {toolFinished.length} calls</span></div>
@@ -4896,7 +4940,9 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
                   max_concurrent_tasks: agentMaxConcurrentTasks, recover_interrupted_tasks: false,
                 };
                 const created = await window.luma.createAgent({ name: agentName.trim(), description: agentDescription.trim() || null, kind: "teammates", configuration, welcome: true });
+                selectedAgentIdRef.current = created.id;
                 setSelectedAgentId(created.id);
+                setSelectedGroupId("");
                 setSelectedTaskId(null);
                 setActiveTab("chat");
                 if (agentInitialMemory.trim()) {
@@ -4986,7 +5032,7 @@ function DesktopTour({ onFinish }: { onFinish: () => void }) {
   return (
     <div className="luma-tour-backdrop fixed inset-0 z-[180] flex items-center justify-center p-5" role="presentation">
       <section ref={dialogRef as React.RefObject<HTMLElement>} className="luma-tour-panel w-full max-w-[440px] rounded-xl border border-[var(--luma-border-strong)] bg-[var(--luma-surface)] p-6 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="luma-tour-title" aria-describedby="luma-tour-description">
-        <div className="mb-5 flex items-center justify-between"><span className="luma-kicker">A QUICK TOUR</span><span className="text-[12px] text-[var(--luma-text-muted)]">{step + 1} of {steps.length}</span></div>
+        <div className="mb-5 flex items-center justify-between"><span className="luma-kicker">A quick tour</span><span className="text-[12px] text-[var(--luma-text-muted)]">{step + 1} of {steps.length}</span></div>
         <div className="mb-5 flex gap-1.5" aria-hidden="true">{steps.map((item, index) => <span key={item.title} className={`h-1 flex-1 rounded-full ${index <= step ? "bg-[var(--luma-accent)]" : "bg-[var(--luma-border-strong)]"}`} />)}</div>
         <h2 id="luma-tour-title" className="text-[20px] font-semibold tracking-tight">{current.title}</h2>
         <p id="luma-tour-description" className="mt-3 min-h-[76px] text-[13px] leading-6 text-[var(--luma-text-secondary)]">{current.body}</p>
@@ -5385,7 +5431,7 @@ export default function App() {
         setCommandOutput({ title: descriptor.command, content: error instanceof Error ? error.message : String(error) });
       }
     } else if (command === "/history prune") {
-      if (window.confirm("Permanently delete every saved Luma conversation? This cannot be undone.")) {
+      if (await confirmAction("Permanently delete every saved Luma conversation? This cannot be undone.", { confirmLabel: "Delete all", danger: true })) {
         try {
           await window.luma.prompt("/history prune");
           const remaining = await window.luma.getHistory();
@@ -5475,7 +5521,7 @@ export default function App() {
           setWorkspacePath(active.path);
         }
       } catch (error) {
-        if (!cancelled) window.alert(error instanceof Error ? error.message : String(error));
+        if (!cancelled) void alertUser(error instanceof Error ? error.message : String(error));
       } finally {
         if (!cancelled) setWorkspaceSwitching(false);
       }
@@ -5559,7 +5605,7 @@ export default function App() {
     });
     const unsubscribeOpenWorkspace = window.luma.onOpenWorkspace(() => {
       void chooseWorkspaceForCurrentScope().catch((error) => {
-        window.alert(error instanceof Error ? error.message : String(error));
+        void alertUser(error instanceof Error ? error.message : String(error));
       });
     });
     const unsubscribeToggleSidebar = window.luma.onToggleSidebar(() => {

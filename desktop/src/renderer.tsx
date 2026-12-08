@@ -5,6 +5,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 
 import App from "./App";
+import DialogHost from "./components/DialogHost";
 import ErrorNotice from "./components/ErrorNotice";
 import { ThemeProvider } from "./renderer/Theme";
 import { loadInstallerName } from "./stores/profileStore";
@@ -14,6 +15,7 @@ import "./visual-polish.css";
 import "./settings-ide-polish.css";
 import "./teammates-polish.css";
 import "./refine.css";
+import "./system.css";
 
 class RendererErrorBoundary extends React.Component<React.PropsWithChildren, { error: Error | null }> {
   state = { error: null as Error | null };
@@ -55,6 +57,7 @@ ReactDOM.createRoot(root).render(
     <RendererErrorBoundary>
       <ThemeProvider>
         <App />
+        <DialogHost />
       </ThemeProvider>
     </RendererErrorBoundary>
   </React.StrictMode>,

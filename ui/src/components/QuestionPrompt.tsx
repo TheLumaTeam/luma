@@ -1,8 +1,11 @@
-import { Box, Text } from "ink";
-import type { DOMElement, Key } from "ink";
+import { Box, Text, useStdout } from "ink";
+import type { Key } from "ink";
 import { useState } from "react";
 
 import { theme } from "../theme";
+import { ChoiceList } from "./ui/ChoiceList";
+import { moveIndex } from "./ui/choices";
+import { PAD, displayWidth, safeText } from "./ui/layout";
 
 /**
  * Keyboard state for a question's choices. The row after the last choice is the
@@ -22,13 +25,17 @@ export function useQuestionChoices(
     active,
     /** The choice Enter would send, if the user has not typed their own. */
     selected: choices[active] as string | undefined,
+    highlight(next: number) {
+      if (!typed.length) setPicked({ questionId, index: next });
+    },
     /** Handles navigation keys. `answer` is set when a number picks a choice. */
     handleKey(input: string, key: Key): { handled: boolean; answer?: string } {
       if (!choices.length || typed.length > 0) return { handled: false };
       if (key.upArrow || key.downArrow) {
-        const rows = choices.length + 1;
-        const next = (index + (key.downArrow ? 1 : rows - 1)) % rows;
-        setPicked({ questionId, index: next });
+        setPicked({
+          questionId,
+          index: moveIndex(index, key.downArrow ? 1 : -1, choices.length + 1),
+        });
         return { handled: true };
       }
       // Numbers type normally once the user's own answer row is selected.
@@ -46,79 +53,60 @@ export function useQuestionChoices(
   };
 }
 
-type Props = {
-  title: string;
+/**
+ * A question from Luma and its choices. The surrounding input reads the keys,
+ * so that typing a different answer keeps working.
+ */
+export function QuestionPrompt({
+  prompt,
+  choices,
+  active,
+  typing,
+  onHighlight,
+  onChoose,
+}: {
   prompt: string;
   choices: string[];
   active: number;
   /** Whether the user has started typing their own answer. */
   typing: boolean;
-  hint: string;
-  accent?: string;
-  choiceRef?: (index: number, element: DOMElement | null) => void;
-};
-
-export function QuestionPrompt({
-  title,
-  prompt,
-  choices,
-  active,
-  typing,
-  hint,
-  accent,
-  choiceRef,
-}: Props) {
-  const color = accent ?? theme.brand;
+  onHighlight: (index: number) => void;
+  /** A row was clicked. The row after the choices is the user's own answer. */
+  onChoose: (index: number) => void;
+}) {
+  const { stdout } = useStdout();
   const rows = choices.length
-    ? [...choices, typing ? "Your own answer ↓" : "Something else… (type your own)"]
+    ? [
+        ...choices.map((choice, index) => `${index + 1}. ${safeText(choice).replace(/\s+/g, " ")}`),
+        typing ? "Your own answer, below" : "Something else (type your own)",
+      ]
     : [];
+  const highlighted = rows[active] ?? "";
+  // List rows are one line each, so a long choice is repeated in full.
+  const cut = displayWidth(highlighted) > (stdout.columns || 80) - PAD * 2 - 2;
+
   return (
-    <Box
-      flexDirection="column"
-      borderStyle="round"
-      borderColor={theme.border}
-      paddingX={1}
-      marginBottom={1}
-    >
-      <Text color={color} bold>
-        ◆ {title}
+    <Box flexDirection="column" marginBottom={1}>
+      <Text bold color={theme.acc}>
+        {safeText(prompt)}
       </Text>
-      <Box marginTop={1}>
-        <Text color={theme.text} bold>
-          {prompt}
-        </Text>
-      </Box>
       {rows.length > 0 ? (
         <Box flexDirection="column" marginTop={1}>
-          {rows.map((row, index) => {
-            const isActive = index === active;
-            const isOwn = index === choices.length;
-            return (
-              <Box
-                key={`${index}-${row}`}
-                ref={(element) => choiceRef?.(index, element)}
-                flexDirection="row"
-              >
-                <Box flexShrink={0}>
-                  <Text color={isActive ? color : theme.chrome} bold={isActive}>
-                    {isActive ? "› " : "  "}
-                    {index < 9 ? `${index + 1}  ` : "   "}
-                  </Text>
-                </Box>
-                <Text
-                  color={isActive ? color : isOwn ? theme.muted : theme.secondary}
-                  bold={isActive}
-                >
-                  {row}
-                </Text>
-              </Box>
-            );
-          })}
+          <ChoiceList
+            items={rows.map((label, index) => ({ id: String(index), label }))}
+            index={active}
+            onIndexChange={onHighlight}
+            onActivate={(id) => onChoose(Number(id))}
+            active
+            keys={false}
+          />
+          {cut ? (
+            <Box marginLeft={2} marginTop={1}>
+              <Text color={theme.dim}>{highlighted}</Text>
+            </Box>
+          ) : null}
         </Box>
       ) : null}
-      <Box marginTop={1}>
-        <Text color={theme.chrome}>{hint}</Text>
-      </Box>
     </Box>
   );
 }

@@ -392,7 +392,7 @@ mod tests {
         );
 
         let skills = discover_skills(workspace.path(), &[user.path().to_path_buf()]);
-        assert_eq!(skills.len(), 3);
+        assert_eq!(skills.len(), 4);
         let review = skills.iter().find(|skill| skill.name == "review").unwrap();
         assert!(
             review
@@ -442,14 +442,14 @@ mod tests {
         let skill_path = skill_dir.join("SKILL.md");
         fs::write(&skill_path, &content).unwrap();
         assert_eq!(fs::metadata(&skill_path).unwrap().len(), MAX_SKILL_BYTES);
-        assert_eq!(discover_skills(workspace.path(), &[]).len(), 2);
+        assert_eq!(discover_skills(workspace.path(), &[]).len(), 3);
 
         fs::write(&skill_path, format!("{content}x")).unwrap();
         assert_eq!(
             fs::metadata(&skill_path).unwrap().len(),
             MAX_SKILL_BYTES + 1
         );
-        assert_eq!(discover_skills(workspace.path(), &[]).len(), 1);
+        assert_eq!(discover_skills(workspace.path(), &[]).len(), 2);
     }
 
     #[test]
@@ -460,6 +460,17 @@ mod tests {
         let loaded = load_agent_skill(workspace.path(), "ask-question").unwrap();
         assert!(loaded.contains("ask_question"));
         assert!(loaded.contains("normal approval flow"));
+    }
+
+    #[test]
+    fn bundled_pages_skill_is_available_to_teammates() {
+        let workspace = tempfile::tempdir().unwrap();
+        let discovered = discover_skills(workspace.path(), &[]);
+        assert!(discovered.iter().any(|skill| skill.name == "pages"));
+        let loaded = load_agent_skill(workspace.path(), "pages").unwrap();
+        assert!(loaded.contains("finished, working web experience"));
+        assert!(loaded.contains("Make every visible control work"));
+        assert!(loaded.contains("browser"));
     }
 
     #[test]

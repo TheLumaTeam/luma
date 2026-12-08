@@ -9,7 +9,17 @@ import { sessionClient, useSession } from "./session";
 
 import { Message } from "./components/Message";
 import { Composer } from "./components/Composer";
-import { Header } from "./components/Header";
+import { ToolRun } from "./components/ToolRun";
+import { Viewport, fillsScreen } from "./components/Viewport";
+import { ApprovalPrompt } from "./components/ApprovalPrompt";
+import { ExitPrompt } from "./components/ExitPrompt";
+import { changeNotShown } from "./approval";
+import { Opening } from "./components/Opening";
+import { lastChat, sessionUsageLines } from "./components/openingLines";
+import { Footer } from "./components/ui/Footer";
+import { homedir } from "node:os";
+import { KeyHints } from "./components/ui/KeyHints";
+import { PAD, safeText } from "./components/ui/layout";
 import { ModelPicker } from "./components/ModelPicker";
 import { CommandPalette } from "./components/CommandPalette";
 import { CommandPanel } from "./components/CommandPanel";
@@ -17,15 +27,21 @@ import { ConversationSearch } from "./components/ConversationSearch";
 import { WorkspaceSwitcher } from "./components/WorkspaceSwitcher";
 import { TeammatesManager } from "./TeammatesManager";
 import { marked } from "marked";
-import { theme, themeLabel } from "./theme";
+import { theme } from "./theme";
 import { useTerminalMouse } from "./hooks/useTerminalMouse";
 import { useTerminalFullscreen } from "./hooks/useTerminalFullscreen";
-import { useTerminalTheme } from "./hooks/useTerminalTheme";
 import { isTerminalControlInput } from "./hooks/isTerminalControlInput";
 import {
   formatChatPrompt,
   type ChatAttachment,
 } from "../../shared/attachments";
+
+const shortPath = (path: string) => {
+  const home = homedir();
+  return path === home || path.startsWith(`${home}${sep}`)
+    ? `~${path.slice(home.length)}`
+    : path;
+};
 
 export function App({ initialSetup = false }: { initialSetup?: boolean }) {
   const { exit } = useApp();
@@ -47,6 +63,9 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     switchWorkspace,
     commandAction,
     dismissRuntimeNotice,
+    refreshSnapshot,
+    approveAndAuto,
+    denyAndStop,
   } = useSession(initialSetup);
 
   const [input, setInput] = useState("");
@@ -97,25 +116,9 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
   >(null);
   const [transcriptOffset, setTranscriptOffset] = useState(0);
   const rootElement = useRef<DOMElement>(null);
-  const toolActivityTriggers = useRef<
-    Array<{ id: string; element: DOMElement }>
-  >([]);
-  toolActivityTriggers.current = [];
-  const attachmentTrigger = useRef<DOMElement>(null);
-  const exitConfirmAction = useRef<DOMElement>(null);
-  const exitCancelAction = useRef<DOMElement>(null);
   const { stdout } = useStdout();
-  const selectedTheme = useTerminalTheme(
-    !state.modelPicker &&
-      !commandPaletteOpen &&
-      !commandPanel &&
-      !state.question &&
-      !state.confirmation &&
-      !attachmentMode,
-  );
   const recentMessages = state.messages;
-  const availableCommands = [
-    ...state.commands,
+  const clientCommands = [
     {
       id: "copy-code",
       command: "/copy-code",
@@ -138,6 +141,12 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
       shortcut: "Ctrl+Shift+W",
     },
   ];
+  const availableCommands = [
+    ...state.commands,
+    ...clientCommands.filter(
+      (own) => !state.commands.some((command) => command.command === own.command),
+    ),
+  ];
   const messageWindowSize = Math.max(5, (stdout.rows || 24) - 12);
   const messageEnd =
     transcriptOffset > 0
@@ -145,6 +154,33 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
       : recentMessages.length;
   const visibleMessageStart = Math.max(0, messageEnd - messageWindowSize);
   const visibleMessages = recentMessages.slice(visibleMessageStart, messageEnd);
+  const busy =
+    state.status === "thinking" ||
+    state.status === "working" ||
+    state.status === "streaming" ||
+    state.status === "waiting" ||
+    state.status === "cancelling";
+  /** Whether a list or panel has taken the input's place. */
+  const overlayOpen = Boolean(
+    state.modelPicker || commandPaletteOpen || conversationSearchOpen ||
+      switcherMode || commandPanel,
+  );
+  /** The change an edit approval is asking about, which can be paged. */
+  const reviewedId =
+    (state.confirmation?.name === "write_file" ||
+      state.confirmation?.name === "patch_file") &&
+    !overlayOpen &&
+    !exitConfirmation
+      ? state.messages.findLast((message) => message.role === "preview")?.id
+      : undefined;
+  /** Closes whatever list or panel is open, before opening another. */
+  const closeLists = () => {
+    closeModelPicker();
+    setCommandPaletteOpen(false);
+    setConversationSearchOpen(false);
+    setSwitcherMode(null);
+    setCommandPanel(null);
+  };
   const hasConversation = state.messages.some(
     (message) => message.role !== "system",
   );
@@ -183,6 +219,15 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     if (!state.question) setInput("");
   }, [state.question]);
 
+  // What is being approved sits at the end of the transcript.
+  useEffect(() => {
+    if (state.confirmation) setTranscriptOffset(0);
+  }, [state.confirmation]);
+
+  useEffect(() => {
+    if (commandPanel === "status") refreshSnapshot();
+  }, [commandPanel]);
+
   useEffect(() => {
     if (recentMessages.length === 0) setTranscriptOffset(0);
   }, [recentMessages.length]);
@@ -196,25 +241,22 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
 
   useInput((input, key) => {
     if (isTerminalControlInput(input)) return;
-    if (exitConfirmation) {
-      if (input.toLowerCase() === "y" || key.return) exit();
-      else if (
-        input.toLowerCase() === "n" ||
-        key.escape ||
-        ((key.ctrl || key.meta) && input.toLowerCase() === "c")
-      ) setExitConfirmation(false);
-      return;
-    }
+    // The exit prompt reads its own keys.
+    if (exitConfirmation) return;
     if (
       !teammatesOpen &&
       (key.ctrl || key.meta) &&
       input.toLowerCase() === "c"
     ) {
-      if (inputValueRef.current.length > 0) setInput("");
+      // The approval prompt cancels the request itself, and the half-typed
+      // message hidden behind it is kept.
+      if (state.confirmation) {
+        if (overlayOpen) confirm(false);
+        return;
+      }
+      if (!overlayOpen && inputValueRef.current.length > 0) setInput("");
       else if (state.question) {
-        if (state.modelPicker || commandPaletteOpen || conversationSearchOpen || switcherMode || commandPanel) cancel();
-      } else if (state.confirmation) {
-        if (state.modelPicker || commandPaletteOpen || conversationSearchOpen || switcherMode || commandPanel) confirm(false);
+        if (overlayOpen) cancel();
       }
       else if (
         state.status === "thinking" ||
@@ -223,7 +265,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
         state.status === "waiting" ||
         state.status === "cancelling"
       ) {
-        if (state.modelPicker || commandPaletteOpen || conversationSearchOpen || switcherMode || commandPanel) cancel();
+        if (overlayOpen) cancel();
       }
       else setExitConfirmation(true);
       return;
@@ -306,6 +348,8 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
         }));
       return;
     }
+    // While approving, these keys page through the change instead.
+    if (state.confirmation && (key.pageUp || key.pageDown)) return;
     if ((key.ctrl || key.meta) && key.upArrow) {
       for (
         let index = Math.min(
@@ -360,12 +404,13 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     }
   });
 
+  const clicksReachTranscript = !(
+    exitConfirmation || state.modelPicker || commandPaletteOpen ||
+    conversationSearchOpen || switcherMode || commandPanel || teammatesOpen ||
+    state.question || state.confirmation || attachmentMode
+  );
+
   useTerminalMouse(rootElement, (event, contains) => {
-    if (exitConfirmation && event.action === "press" && event.button === 0) {
-      if (contains(exitConfirmAction.current)) exit();
-      else if (contains(exitCancelAction.current)) setExitConfirmation(false);
-      return;
-    }
     if (
       state.modelPicker || commandPaletteOpen || conversationSearchOpen ||
       switcherMode || commandPanel || teammatesOpen || state.question ||
@@ -385,22 +430,15 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
       return;
     }
     if (event.action !== "press" || event.button !== 0) return;
-    const toolTrigger = toolActivityTriggers.current.find(({ element }) =>
-      contains(element),
-    );
-    if (toolTrigger)
-      setExpandedToolGroups((current) => ({
-        ...current,
-        [toolTrigger.id]: !(current[toolTrigger.id] ?? false),
-      }));
-    else if (contains(attachmentTrigger.current)) {
-      setAttachmentMode(true);
-      setAttachmentError("");
-      setInput("");
-    }
   });
 
-  useTerminalFullscreen(fullScreen);
+  const fillScreen = fillsScreen({
+    fullScreen,
+    confirmation: state.confirmation,
+    question: state.question,
+    overlayOpen,
+  });
+  useTerminalFullscreen(fillScreen);
 
   async function attachFile(pathInput: string) {
     try {
@@ -444,30 +482,19 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
 
   if (state.connection !== "connected") {
     return (
-      <Box ref={rootElement} flexDirection="column" paddingX={2} paddingY={1}>
-        <Text color={theme.brand} bold>
-          LUMA
-        </Text>
+      <Box ref={rootElement} flexDirection="column" paddingX={PAD} paddingY={1}>
         {state.connection === "connecting" ? (
-          <Text color={theme.muted}>Connecting...</Text>
+          <Text color={theme.dim}>Connecting to Luma…</Text>
         ) : (
-          <>
-            <Text color={theme.error}>Couldn't connect to Luma Core</Text>
-            <Text color={theme.muted}>
-              {state.connectionError ?? "The core process failed to start."}
-            </Text>
-            <Text color={theme.chrome}>
-              Check the core installation and try launching Luma again. Ctrl+C
-              to exit.
-            </Text>
-          </>
+          <Text color={theme.rem}>
+            Couldn't connect to Luma Core:{" "}
+            {safeText(state.connectionError ?? "the core process failed to start.")
+              .replace(/\s+/g, " ")}{" "}
+            Check that luma-core is installed, then run luma again. Ctrl+C exits.
+          </Text>
         )}
         {exitConfirmation ? (
-          <Box marginTop={1} flexDirection="row" gap={2}>
-            <Text color={theme.warning}>Exit Luma?</Text>
-            <Box ref={exitConfirmAction}><Text color={theme.success}>[ Yes ]</Text></Box>
-            <Box ref={exitCancelAction}><Text color={theme.muted}>[ Cancel ]</Text></Box>
-          </Box>
+          <ExitPrompt title="Exit Luma?" onExit={exit} onStay={() => setExitConfirmation(false)} />
         ) : null}
       </Box>
     );
@@ -478,21 +505,11 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
       ref={rootElement}
       flexDirection="column"
       width="100%"
-      paddingX={fullScreen ? 2 : 1}
+      paddingX={PAD}
       height={
-        fullScreen && stdout.isTTY ? Math.max(1, stdout.rows - 1) : undefined
+        fillScreen && stdout.isTTY ? Math.max(1, stdout.rows - 1) : undefined
       }
     >
-      <Header
-        session={state.session}
-        gitBranch={state.gitStatus?.branch}
-        changedFiles={state.gitStatus?.files.length}
-        sessionTabs={state.sessionTabs}
-        activeChatId={state.activeChatId}
-        fullScreen={fullScreen}
-        onSelectSession={restoreChat}
-      />
-
       {teammatesOpen ? (
         <TeammatesManager
           client={sessionClient}
@@ -517,214 +534,37 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                       ? payload.title
                       : notice.event_type;
                 const agent = notice.agent_id
-                  ? ` · agent ${notice.agent_id.slice(0, 8)}`
+                  ? `  (agent ${notice.agent_id.slice(0, 8)})`
                   : "";
                 return (
-                  <Text key={notice.event_id} color={theme.secondary}>
-                    · {detail}
-                    {agent}{" "}
-                    <Text color={theme.chrome}>[Ctrl+D dismiss oldest]</Text>
+                  <Text key={notice.event_id} color={theme.dim}>
+                    {safeText(detail)}
+                    {agent}
                   </Text>
                 );
               })}
+              <KeyHints hints={["ctrl+d dismiss notice"]} />
             </Box>
           ) : null}
 
-          {state.modelPicker ? (
-            <ModelPicker
-              providers={state.modelPicker.providers}
-              scope={state.modelPicker.scope}
-              savedApiKeys={state.modelPicker.config?.provider_api_keys}
-              models={state.modelPicker.models}
-              stage={state.modelPicker.stage}
-              loading={state.modelPicker.loading}
-              refreshing={state.modelPicker.refreshing}
-              error={state.modelPicker.error}
-              onSelectProvider={selectProvider}
-              onChooseModel={chooseModel}
-              onClose={closeModelPicker}
-            />
-          ) : null}
-
-          {conversationSearchOpen ? (
-            <ConversationSearch
-              messages={recentMessages}
-              onClose={() => setConversationSearchOpen(false)}
-              onSelect={jumpToMessage}
-            />
-          ) : null}
-
-          {commandPaletteOpen ? (
-            <CommandPalette
-              commands={availableCommands}
-              onClose={() => setCommandPaletteOpen(false)}
-              onSelect={(command) => {
-                setCommandPaletteOpen(false);
-                if (command === "/model" || command === "/model session")
-                  openModelPicker(
-                    command === "/model session" ? "session" : "global",
-                  );
-                else if (command === "/commands") setCommandPaletteOpen(true);
-                else if (command === "/auto") toggleAutoMode();
-                else if (command === "/fullscreen")
-                  setFullScreen((current) => !current);
-                else if (command === "/quit") setExitConfirmation(true);
-                else if (command === "/git") {
-                  setCommandPanel("git");
-                  runCommand("git", "status");
-                } else if (command === "/files") {
-                  setCommandPanel("files");
-                  runCommand("files");
-                } else if (command === "/find") setCommandPanel("find_files");
-                else if (command === "/search") setCommandPanel("search");
-                else if (command === "/doctor") {
-                  setCommandPanel("doctor");
-                  runCommand("doctor");
-                } else if (command === "/monitor") {
-                  setCommandPanel("monitor");
-                  runCommand("monitor");
-                } else if (command === "/teammates" || command === "/agents")
-                  setTeammatesOpen(true);
-                else if (command === "/tasks") {
-                  setCommandPanel("tasks");
-                  runCommand("tasks");
-                } else if (command === "/approvals") {
-                  setCommandPanel("approvals");
-                  runCommand("approvals");
-                } else if (command === "/schedules") {
-                  setCommandPanel("schedules");
-                  runCommand("schedules");
-                } else if (command === "/memory") {
-                  setCommandPanel("memory");
-                  runCommand("memory");
-                } else if (
-                  command === "/history" ||
-                  command === "/history list"
-                ) {
-                  setCommandPanel("history");
-                  runCommand("history");
-                } else if (command === "/history show")
-                  setCommandPanel("history_show");
-                else if (command === "/history delete")
-                  setCommandPanel("history_delete");
-                else if (command === "/history prune")
-                  setCommandPanel("history_prune");
-                else if (
-                  [
-                    "/workspace",
-                    "/status",
-                    "/version",
-                    "/tools",
-                    "/skills",
-                    "/plugins",
-                    "/mcp",
-                    "/context",
-                  ].includes(command)
-                ) {
-                  const id = command.slice(1) as
-                    | "workspace"
-                    | "status"
-                    | "version"
-                    | "tools"
-                    | "skills"
-                    | "plugins"
-                    | "mcp"
-                    | "context";
-                  setCommandPanel(id);
-                  runCommand(id);
-                } else if (command === "/restore") setInput("/restore ");
-                else if (command === "/plan") setInput("/plan ");
-                else if (command === "/rename") setInput("/rename ");
-                else if (command === "/summary:add") setInput("/summary:add ");
-                else if (command === "/copy") copyLatestResponse();
-                else if (command === "/copy-code") copyLatestCodeBlock();
-                else if (command === "/sessions") {
-                  refreshSessions();
-                  setSwitcherMode("sessions");
-                } else if (command === "/workspaces") {
-                  refreshSessions();
-                  runCommand("workspace_dashboard");
-                  setSwitcherMode("workspaces");
-                } else send(command);
-              }}
-            />
-          ) : null}
-
-          {switcherMode ? (
-            <WorkspaceSwitcher
-              mode={switcherMode}
-              chats={state.archivedChats}
-              activeChatId={state.activeChatId}
-              activeWorkspace={state.session.workspace}
-              gitBranch={state.gitStatus?.branch}
-              changedFiles={state.gitStatus?.files.length}
-              dashboardOutput={
-                state.commandOutput?.id === "workspace_dashboard"
-                  ? state.commandOutput.content
-                  : null
-              }
-              onRestore={restoreChat}
-              onSwitchWorkspace={(workspace, chatId) => {
-                void switchWorkspace(workspace, chatId);
-              }}
-              onClose={() => setSwitcherMode(null)}
-            />
-          ) : null}
-
-          {commandPanel ? (
-            <CommandPanel
-              id={commandPanel}
-              output={
-                state.commandOutput &&
-                (state.commandOutput.id === commandPanel ||
-                  ((commandPanel === "files" ||
-                    commandPanel === "find_files") &&
-                    state.commandOutput.id === "read_file"))
-                  ? state.commandOutput.content
-                  : null
-              }
-              loading={state.commandLoading}
-              error={state.commandError}
-              onClose={() => setCommandPanel(null)}
-              onDismissNotice={() => {
-                const oldest = state.runtimeNotices[0];
-                if (oldest) dismissRuntimeNotice(oldest.event_id);
-              }}
-              onRun={(id, query) => {
-                if (id === "history_delete" && query)
-                  send(`/history delete ${query}`);
-                else if (id === "history_prune" && query?.trim() === "confirm")
-                  send("/history prune");
-                else runCommand(id, query);
-              }}
-              onAttach={(path) => {
-                void attachFile(path);
-                setCommandPanel(null);
-              }}
-              onAction={commandAction}
-            />
-          ) : null}
-
-          <Box
-            flexDirection="column"
-            width="100%"
-            flexGrow={fullScreen ? 1 : 0}
-            minHeight={0}
-            overflow={fullScreen ? "hidden" : "visible"}
-          >
+          <Viewport fill={fillScreen}>
             {!hasConversation ? (
-              <Box flexDirection="column" marginTop={2} marginBottom={1}>
-                <Text color={theme.text} bold>
-                  What are we working on?
-                </Text>
-                <Text color={theme.muted}>
-                  Ask Luma to explore, explain, or change this codebase.
-                </Text>
-              </Box>
+              <Opening
+                path={shortPath(state.session.workspace)}
+                branch={state.gitStatus?.branch}
+                changedCount={state.gitStatus?.files.length}
+                last={lastChat(
+                  state.archivedChats,
+                  state.session.workspace,
+                  state.activeChatId,
+                )}
+                active={clicksReachTranscript}
+                onReopen={restoreChat}
+              />
             ) : null}
             {transcriptOffset > 0 ? (
-              <Text color={theme.chrome}>
-                ↑ Viewing older messages · scroll down or press End for latest
+              <Text color={theme.faint}>
+                Older messages. Press End for latest.
               </Text>
             ) : null}
             {visibleMessages.map((message, index) => {
@@ -745,55 +585,20 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                   groupEnd += 1;
                 const group = recentMessages.slice(groupStart, groupEnd);
                 const groupId = group[0]?.id ?? message.id;
-                const expanded = expandedToolGroups[groupId] ?? false;
-                const toolNames = group.map(
-                  (tool) =>
-                    tool.content.split("\n", 1)[0]?.split(" ")[0] ?? "tool",
-                );
-                const activeGroup = group.some((tool) =>
-                  tool.content.startsWith(`${state.activeTool}:`),
-                );
                 return (
-                  <Box
+                  <ToolRun
                     key={`tool-group-${message.id}`}
-                    flexDirection="column"
-                    marginTop={1}
-                  >
-                    <Box
-                      ref={(element) => {
-                        if (element)
-                          toolActivityTriggers.current.push({
-                            id: groupId,
-                            element,
-                          });
-                      }}
-                    >
-                      <Text color={activeGroup ? theme.brand : theme.chrome}>
-                        {activeGroup ? "◌" : "↳"} {expanded ? "Hide" : "Show"}{" "}
-                        {group.length} tool{" "}
-                        {group.length === 1 ? "call" : "calls"}
-                        <Text color={theme.muted}>
-                          {" "}
-                          · {toolNames.slice(0, 3).join(" · ")}
-                          {toolNames.length > 3
-                            ? ` +${toolNames.length - 3}`
-                            : ""}
-                        </Text>
-                        <Text color={theme.chrome}> · Cmd/Ctrl+O</Text>
-                      </Text>
-                    </Box>
-                    {expanded
-                      ? group.map((tool) => (
-                          <Message
-                            key={tool.id}
-                            message={tool}
-                            running={tool.content.startsWith(
-                              `${state.activeTool}:`,
-                            )}
-                          />
-                        ))
-                      : null}
-                  </Box>
+                    tools={group}
+                    live={busy && groupEnd === recentMessages.length}
+                    expanded={expandedToolGroups[groupId] ?? false}
+                    active={clicksReachTranscript}
+                    onToggle={() =>
+                      setExpandedToolGroups((current) => ({
+                        ...current,
+                        [groupId]: !(current[groupId] ?? false),
+                      }))
+                    }
+                  />
                 );
               }
               const isStreamingMessage =
@@ -805,145 +610,336 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                   key={message.id}
                   message={message}
                   streaming={isStreamingMessage}
+                  reviewing={message.id === reviewedId}
                 />
               );
             })}
-          </Box>
+          </Viewport>
 
-          <Box width="100%" marginTop={1}>
-            <Composer
-              disabled={
-                Boolean(state.modelPicker) ||
-                commandPaletteOpen ||
-                conversationSearchOpen ||
-                Boolean(commandPanel)
-              }
-              commands={availableCommands}
-              status={state.status}
-              activeTool={state.activeTool}
-              usage={state.usage}
-              lastPromptTokens={state.lastPromptTokens}
-              draftTokensEstimate={Math.ceil(
-                (input.length +
-                  attachments.reduce(
-                    (total, attachment) => total + attachment.content.length,
-                    0,
-                  )) /
-                  4,
-              )}
+          {exitConfirmation ? (
+            <ExitPrompt title="Exit Luma?" onExit={exit} onStay={() => setExitConfirmation(false)} />
+          ) : overlayOpen ? (
+            <Box flexDirection="column" marginTop={1}>
+              {state.confirmation || state.question ? (
+                <Box marginBottom={1}>
+                  <Text color={theme.acc}>
+                    Luma is waiting for your {state.confirmation ? "approval" : "answer"}. Close this to reply.
+                  </Text>
+                </Box>
+              ) : null}
+              {state.modelPicker ? (
+                <ModelPicker
+                  providers={state.modelPicker.providers}
+                  scope={state.modelPicker.scope}
+                  savedApiKeys={state.modelPicker.config?.provider_api_keys}
+                  models={state.modelPicker.models}
+                  stage={state.modelPicker.stage}
+                  loading={state.modelPicker.loading}
+                  refreshing={state.modelPicker.refreshing}
+                  error={state.modelPicker.error}
+                  onSelectProvider={selectProvider}
+                  onChooseModel={chooseModel}
+                  onClose={closeModelPicker}
+                />
+              ) : null}
+
+              {conversationSearchOpen ? (
+                <ConversationSearch
+                  messages={recentMessages}
+                  onClose={() => setConversationSearchOpen(false)}
+                  onSelect={jumpToMessage}
+                />
+              ) : null}
+
+              {commandPaletteOpen ? (
+                <CommandPalette
+                  commands={availableCommands}
+                  onClose={() => setCommandPaletteOpen(false)}
+                  onSelect={(command) => {
+                    setCommandPaletteOpen(false);
+                    if (command === "/model" || command === "/model session")
+                      openModelPicker(
+                        command === "/model session" ? "session" : "global",
+                      );
+                    else if (command === "/commands") setCommandPaletteOpen(true);
+                    else if (command === "/auto") toggleAutoMode();
+                    else if (command === "/fullscreen")
+                      setFullScreen((current) => !current);
+                    else if (command === "/quit") setExitConfirmation(true);
+                    else if (command === "/git") {
+                      setCommandPanel("git");
+                      runCommand("git", "status");
+                    } else if (command === "/files") {
+                      setCommandPanel("files");
+                      runCommand("files");
+                    } else if (command === "/find") setCommandPanel("find_files");
+                    else if (command === "/search") setCommandPanel("search");
+                    else if (command === "/doctor") {
+                      setCommandPanel("doctor");
+                      runCommand("doctor");
+                    } else if (command === "/monitor") {
+                      setCommandPanel("monitor");
+                      runCommand("monitor");
+                    } else if (command === "/teammates" || command === "/agents")
+                      setTeammatesOpen(true);
+                    else if (command === "/tasks") {
+                      setCommandPanel("tasks");
+                      runCommand("tasks");
+                    } else if (command === "/approvals") {
+                      setCommandPanel("approvals");
+                      runCommand("approvals");
+                    } else if (command === "/schedules") {
+                      setCommandPanel("schedules");
+                      runCommand("schedules");
+                    } else if (command === "/memory") {
+                      setCommandPanel("memory");
+                      runCommand("memory");
+                    } else if (
+                      command === "/history" ||
+                      command === "/history list"
+                    ) {
+                      setCommandPanel("history");
+                      runCommand("history");
+                    } else if (command === "/history show")
+                      setCommandPanel("history_show");
+                    else if (command === "/history delete")
+                      setCommandPanel("history_delete");
+                    else if (command === "/history prune")
+                      setCommandPanel("history_prune");
+                    else if (
+                      [
+                        "/workspace",
+                        "/status",
+                        "/version",
+                        "/tools",
+                        "/skills",
+                        "/plugins",
+                        "/mcp",
+                        "/context",
+                      ].includes(command)
+                    ) {
+                      const id = command.slice(1) as
+                        | "workspace"
+                        | "status"
+                        | "version"
+                        | "tools"
+                        | "skills"
+                        | "plugins"
+                        | "mcp"
+                        | "context";
+                      setCommandPanel(id);
+                      runCommand(id);
+                    } else if (command === "/restore") setInput("/restore ");
+                    else if (command === "/plan") setInput("/plan ");
+                    else if (command === "/rename") setInput("/rename ");
+                    else if (command === "/summary:add") setInput("/summary:add ");
+                    else if (command === "/copy") copyLatestResponse();
+                    else if (command === "/copy-code") copyLatestCodeBlock();
+                    else if (command === "/sessions") {
+                      refreshSessions();
+                      setSwitcherMode("sessions");
+                    } else if (command === "/workspaces") {
+                      refreshSessions();
+                      runCommand("workspace_dashboard");
+                      setSwitcherMode("workspaces");
+                    } else send(command);
+                  }}
+                />
+              ) : null}
+
+              {switcherMode ? (
+                <WorkspaceSwitcher
+                  mode={switcherMode}
+                  chats={state.archivedChats}
+                  activeChatId={state.activeChatId}
+                  activeWorkspace={state.session.workspace}
+                  gitBranch={state.gitStatus?.branch}
+                  changedFiles={state.gitStatus?.files.length}
+                  dashboardOutput={
+                    state.commandOutput?.id === "workspace_dashboard"
+                      ? state.commandOutput.content
+                      : null
+                  }
+                  onRestore={restoreChat}
+                  onSwitchWorkspace={(workspace, chatId) => {
+                    void switchWorkspace(workspace, chatId);
+                  }}
+                  onClose={() => setSwitcherMode(null)}
+                />
+              ) : null}
+
+              {commandPanel ? (
+                <CommandPanel
+                  id={commandPanel}
+                  output={
+                    state.commandOutput &&
+                    (state.commandOutput.id === commandPanel ||
+                      ((commandPanel === "files" ||
+                        commandPanel === "find_files") &&
+                        state.commandOutput.id === "read_file"))
+                      ? commandPanel === "status"
+                        ? [state.commandOutput.content, ...sessionUsageLines(state.usage)].join("\n")
+                        : state.commandOutput.content
+                      : null
+                  }
+                  loading={state.commandLoading}
+                  error={state.commandError}
+                  onClose={() => setCommandPanel(null)}
+                  onDismissNotice={() => {
+                    const oldest = state.runtimeNotices[0];
+                    if (oldest) dismissRuntimeNotice(oldest.event_id);
+                  }}
+                  onRun={(id, query) => {
+                    if (id === "history_delete" && query)
+                      send(`/history delete ${query}`);
+                    else if (id === "history_prune" && query?.trim() === "confirm")
+                      send("/history prune");
+                    else runCommand(id, query);
+                  }}
+                  onAttach={(path) => {
+                    void attachFile(path);
+                    setCommandPanel(null);
+                  }}
+                  onAction={commandAction}
+                />
+              ) : null}
+            </Box>
+          ) : state.confirmation ? (
+            <ApprovalPrompt
+              key={`${state.confirmation.name}\u0000${state.confirmation.input}`}
               confirmation={state.confirmation}
-              onConfirm={(allowed) => confirm(allowed)}
-              question={state.question}
-              onAnswer={answerQuestion}
-              onCancelQuestion={cancel}
-              onCancelRequest={cancel}
-              value={input}
-              onChange={setInput}
-              onOpenModelPicker={openModelPicker}
+              truncated={changeNotShown(state.confirmation, state.messages)}
               autoMode={state.autoMode}
-              onToggleAutoMode={toggleAutoMode}
-              attachmentTriggerRef={attachmentTrigger}
-              attachments={attachments}
-              attachmentMode={attachmentMode}
-              attachmentError={attachmentError}
-              onCancelAttachment={() => {
-                setAttachmentMode(false);
-                setInput("");
+              active
+              onApprove={() => confirm(true)}
+              onApproveAndAuto={approveAndAuto}
+              onDeny={denyAndStop}
+              onCancel={cancel}
+            />
+          ) : (
+            <Box width="100%" flexDirection="column" marginTop={1}>
+              <Composer
+                commands={availableCommands}
+                status={state.status}
+                cancelPending={state.cancelPending}
+                question={state.question}
+                onAnswer={answerQuestion}
+                onCancelQuestion={cancel}
+                onCancelRequest={cancel}
+                value={input}
+                onChange={setInput}
+                onOpenModelPicker={openModelPicker}
+                onAttach={() => {
+                  setAttachmentMode(true);
+                  setAttachmentError("");
+                  setInput("");
+                }}
+                attachments={attachments}
+                attachmentMode={attachmentMode}
+                attachmentError={attachmentError}
+                onCancelAttachment={() => {
+                  setAttachmentMode(false);
+                  setInput("");
+                }}
+                onRemoveAttachment={(index) =>
+                  setAttachments((items) =>
+                    items.filter((_, itemIndex) => itemIndex !== index),
+                  )
+                }
+                onSubmit={() => {
+                  if (attachmentMode) {
+                    void attachFile(input.trim());
+                    return;
+                  }
+                  if (input.trim().toLowerCase() === "/quit") {
+                    setExitConfirmation(true);
+                    setInput("");
+                    return;
+                  }
+                  if (input.trim().toLowerCase() === "/fullscreen") {
+                    setFullScreen((current) => !current);
+                    setInput("");
+                    return;
+                  }
+                  if (input.trim().toLowerCase() === "/commands") {
+                    setCommandPaletteOpen(true);
+                    setInput("");
+                    return;
+                  }
+                  if (input.trim().toLowerCase() === "/copy") {
+                    copyLatestResponse();
+                    setInput("");
+                    return;
+                  }
+                  if (input.trim().toLowerCase() === "/copy-code") {
+                    copyLatestCodeBlock();
+                    setInput("");
+                    return;
+                  }
+                  if (input.trim().toLowerCase() === "/sessions") {
+                    refreshSessions();
+                    setSwitcherMode("sessions");
+                    setInput("");
+                    return;
+                  }
+                  if (input.trim().toLowerCase() === "/workspaces") {
+                    refreshSessions();
+                    runCommand("workspace_dashboard");
+                    setSwitcherMode("workspaces");
+                    setInput("");
+                    return;
+                  }
+                  if (input.trim().toLowerCase() === "/workspace-dashboard") {
+                    refreshSessions();
+                    runCommand("workspace_dashboard");
+                    setSwitcherMode("workspaces");
+                    setInput("");
+                    return;
+                  }
+                  if (
+                    input.trim().toLowerCase() === "/teammates" ||
+                    input.trim().toLowerCase() === "/agents"
+                  ) {
+                    setTeammatesOpen(true);
+                    setInput("");
+                    return;
+                  }
+                  if (!input.trim() && attachments.length === 0) return;
+                  setTranscriptOffset(0);
+                  send(
+                    formatChatPrompt(
+                      input.trim() || "Please inspect the attached files.",
+                      attachments,
+                    ),
+                  );
+                  setInput("");
+                  setAttachments([]);
+                }}
+              />
+            </Box>
+          )}
+          <Box marginTop={1}>
+            <Footer
+              branch={state.gitStatus?.branch}
+              model={state.session.model}
+              autoMode={state.autoMode}
+              contextTokens={state.lastPromptTokens}
+              onModel={() => {
+                closeLists();
+                openModelPicker();
               }}
-              onRemoveAttachment={(index) =>
-                setAttachments((items) =>
-                  items.filter((_, itemIndex) => itemIndex !== index),
-                )
-              }
-              onSubmit={() => {
-                if (attachmentMode) {
-                  void attachFile(input.trim());
-                  return;
-                }
-                if (input.trim().toLowerCase() === "/quit") {
-                  setExitConfirmation(true);
-                  setInput("");
-                  return;
-                }
-                if (input.trim().toLowerCase() === "/fullscreen") {
-                  setFullScreen((current) => !current);
-                  setInput("");
-                  return;
-                }
-                if (input.trim().toLowerCase() === "/commands") {
-                  setCommandPaletteOpen(true);
-                  setInput("");
-                  return;
-                }
-                if (input.trim().toLowerCase() === "/copy") {
-                  copyLatestResponse();
-                  setInput("");
-                  return;
-                }
-                if (input.trim().toLowerCase() === "/copy-code") {
-                  copyLatestCodeBlock();
-                  setInput("");
-                  return;
-                }
-                if (input.trim().toLowerCase() === "/sessions") {
-                  refreshSessions();
-                  setSwitcherMode("sessions");
-                  setInput("");
-                  return;
-                }
-                if (input.trim().toLowerCase() === "/workspaces") {
-                  refreshSessions();
-                  runCommand("workspace_dashboard");
-                  setSwitcherMode("workspaces");
-                  setInput("");
-                  return;
-                }
-                if (input.trim().toLowerCase() === "/workspace-dashboard") {
-                  refreshSessions();
-                  runCommand("workspace_dashboard");
-                  setSwitcherMode("workspaces");
-                  setInput("");
-                  return;
-                }
-                if (
-                  input.trim().toLowerCase() === "/teammates" ||
-                  input.trim().toLowerCase() === "/agents"
-                ) {
-                  setTeammatesOpen(true);
-                  setInput("");
-                  return;
-                }
-                if (!input.trim() && attachments.length === 0) return;
-                setTranscriptOffset(0);
-                send(
-                  formatChatPrompt(
-                    input.trim() || "Please inspect the attached files.",
-                    attachments,
-                  ),
-                );
-                setInput("");
-                setAttachments([]);
+              onToggleAuto={toggleAutoMode}
+              onContext={() => {
+                closeLists();
+                setCommandPanel("context");
+                runCommand("context");
               }}
             />
           </Box>
-          {fullScreen ? (
-            <Text color={theme.chrome}>
-              FULL SCREEN · Ctrl+F to return · scroll to browse history
-            </Text>
-          ) : null}
-          <Text color={theme.chrome}>
-            Shift+drag select text · Cmd+C (macOS) / Ctrl+Shift+C (Linux) copy ·
-            Ctrl+T theme ({themeLabel(selectedTheme)})
-          </Text>
         </>
       )}
-      {exitConfirmation ? (
-        <Box marginTop={1} borderStyle="round" borderColor={theme.warning} paddingX={1} flexDirection="row" flexWrap="wrap" gap={2}>
-          <Text color={theme.warning}>Exit Luma?</Text>
-          <Box ref={exitConfirmAction}><Text color={theme.success}>[ Yes, exit ]</Text></Box>
-          <Box ref={exitCancelAction}><Text color={theme.muted}>[ Keep working ]</Text></Box>
-          <Text color={theme.chrome}>Y/Enter confirm · Esc/N cancel</Text>
-        </Box>
+      {exitConfirmation && teammatesOpen ? (
+        <ExitPrompt title="Exit Luma?" onExit={exit} onStay={() => setExitConfirmation(false)} />
       ) : null}
     </Box>
   );

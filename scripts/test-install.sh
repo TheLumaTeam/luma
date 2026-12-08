@@ -58,6 +58,20 @@ printf '#!/bin/sh\nexit 0\n' > "$FIXTURES/linux/Luma"
 chmod +x "$FIXTURES/linux/Luma"
 package x86_64-unknown-linux-gnu "$FIXTURES/linux" "$FIXTURES/luma-x86_64-unknown-linux-gnu.tar.gz"
 
+# A Linux release from before the Tauri app, which shipped Electron.
+mkdir -p "$FIXTURES/electron" "$TEST_ROOT/electron-extract"
+tar -xzf "$FIXTURES/luma-x86_64-unknown-linux-gnu.tar.gz" -C "$TEST_ROOT/electron-extract"
+python3 - "$TEST_ROOT/electron-extract/luma/bundle.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+bundle = json.load(open(path))
+assert "tauri-desktop" in bundle["components"], "bundle does not mark the Tauri app"
+bundle["components"][bundle["components"].index("tauri-desktop")] = "electron-desktop"
+json.dump(bundle, open(path, "w"), indent=2)
+PY
+tar -czf "$FIXTURES/electron/luma-x86_64-unknown-linux-gnu.tar.gz" -C "$TEST_ROOT/electron-extract" luma
+sha256sum "$FIXTURES/electron/luma-x86_64-unknown-linux-gnu.tar.gz" > "$FIXTURES/electron/luma-x86_64-unknown-linux-gnu.tar.gz.sha256"
+
 # A release published before the installer setup existed.
 mkdir -p "$FIXTURES/old" "$TEST_ROOT/old-extract"
 tar -xzf "$FIXTURES/luma-aarch64-apple-darwin.tar.gz" -C "$TEST_ROOT/old-extract"
@@ -178,7 +192,10 @@ DF
 cat > "$FAKE_BIN/ldd" <<'LDD'
 #!/bin/sh
 printf '\tlibc.so.6 => /lib/libc.so.6 (0x1)\n'
-if [ -n "${LUMA_TEST_MISSING_LIB:-}" ]; then printf '\t%s => not found\n' "$LUMA_TEST_MISSING_LIB"; fi
+# A library the fake package manager installed is found from then on.
+if [ -n "${LUMA_TEST_MISSING_LIB:-}" ] && [ ! -e "$LUMA_TEST_LIB_INSTALLED" ]; then
+  printf '\t%s => not found\n' "$LUMA_TEST_MISSING_LIB"
+fi
 LDD
 # GitHub CLI: unauthenticated unless a test says otherwise.
 cat > "$FAKE_BIN/gh" <<'GH'
@@ -193,7 +210,15 @@ GH
 # The Linux path must not touch the real system.
 # shellcheck disable=SC2016
 printf '#!/bin/sh\n[ "$1" = -E ] && shift\nexec "$@"\n' > "$FAKE_BIN/sudo"
-printf '#!/bin/sh\nexit 0\n' > "$FAKE_BIN/apt-get"
+cat > "$FAKE_BIN/apt-get" <<'APT'
+#!/bin/sh
+printf 'apt-get %s\n' "$*" >> "$LUMA_TEST_CALLS"
+case "$*" in
+  *libwebkit2gtk-4.1-0*)
+    [ "${LUMA_TEST_APT_STATUS:-0}" = 0 ] || exit "$LUMA_TEST_APT_STATUS"
+    : > "$LUMA_TEST_LIB_INSTALLED" ;;
+esac
+APT
 cat > "$FAKE_BIN/codesign" <<'CODESIGN'
 #!/bin/sh
 printf 'codesign %s\n' "$*" >> "$LUMA_TEST_CALLS"
@@ -232,6 +257,7 @@ export LUMA_TEST_CALLS="$CALLS"
 # Stands in for the terminal that setup reads from.
 export LUMA_INSTALLER_TTY=/dev/null
 export LUMA_APPARMOR_USERNS_FILE="$TEST_ROOT/apparmor-userns"
+export LUMA_TEST_LIB_INSTALLED="$TEST_ROOT/lib-installed"
 export PATH="$FAKE_BIN:$PATH"
 unset LUMA_VERSION XDG_CONFIG_HOME XDG_DATA_HOME PLAYWRIGHT_BROWSERS_PATH
 
@@ -451,11 +477,29 @@ for fault in "cp:/luma/desktop" "cp:share/luma.png" "ln:luma-core"; do
 done
 # Linux warns about problems that would stop the app from opening.
 run_install
-if grep -qiE 'missing system libraries|AppArmor' "$TEST_ROOT/install.log"; then fail 'warned about a healthy system'; fi
+if grep -qiE 'missing system libraries|AppArmor|WebKitGTK' "$TEST_ROOT/install.log"; then fail 'warned about a healthy system'; fi
+not_called 'libwebkit2gtk'
 printf '1\n' > "$LUMA_APPARMOR_USERNS_FILE"
 LUMA_TEST_MISSING_LIB=libnss3.so run_install
 logged 'missing system libraries'
 logged 'libnss3.so'
+not_called 'libwebkit2gtk'
+# The AppArmor setting only stops Electron's sandbox.
+if grep -qF 'AppArmor' "$TEST_ROOT/install.log"; then fail 'warned about AppArmor for the Tauri app'; fi
+
+# The Tauri app's missing WebKitGTK is installed with the package manager.
+LUMA_TEST_LIB_INSTALLED="$TEST_ROOT/webkit-installed" LUMA_TEST_MISSING_LIB=libwebkit2gtk-4.1.so.0 run_install
+called 'apt-get install -y libwebkit2gtk-4.1-0'
+if grep -qiE 'needs WebKitGTK|missing system libraries' "$TEST_ROOT/install.log"; then fail 'warned after installing WebKitGTK'; fi
+# When it cannot be installed, the install still succeeds and says what is needed.
+LUMA_TEST_LIB_INSTALLED="$TEST_ROOT/webkit-not-installed" LUMA_TEST_APT_STATUS=100 LUMA_TEST_MISSING_LIB=libwebkit2gtk-4.1.so.0 run_install
+logged 'needs WebKitGTK 4.1'
+[[ -x "$LUMA_HOME/desktop/Luma" ]] || fail 'a missing WebKitGTK stopped the install'
+
+# An older Electron release runs no WebKitGTK checks, and keeps the AppArmor warning.
+LUMA_TEST_LIB_INSTALLED="$TEST_ROOT/electron-webkit" LUMA_TEST_MISSING_LIB=libwebkit2gtk-4.1.so.0 LUMA_TEST_BUNDLES="$FIXTURES/electron" run_install
+not_called 'libwebkit2gtk'
+if grep -qF 'WebKitGTK' "$TEST_ROOT/install.log"; then fail 'checked WebKitGTK for an Electron release'; fi
 logged 'AppArmor'
 
 run_install --uninstall

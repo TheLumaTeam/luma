@@ -36,6 +36,10 @@ const CHECK_IN_PROMPT: &str = "Check in. Look over what you know about the user,
 /// A task another Teammate started has this origin, followed by its ID.
 const PEER_ORIGIN_PREFIX: &str = "peer:";
 const MAX_PEER_DEPTH: u32 = 3;
+/// The only explicitly allowed tools a peer run keeps in a workspace other
+/// than its sender's: they reach the web, never the workspace. Memory and
+/// messaging tools are always allowed and need no entry.
+const WORKSPACE_FREE_TOOLS: &[&str] = &["web_search", "fetch_url"];
 const MAX_PEER_MESSAGES_PER_RUN: i64 = 3;
 const MAX_PEER_MESSAGES_PER_HOUR: i64 = 20;
 
@@ -317,8 +321,14 @@ impl PermissionProfile {
         // and its explicitly inherited shared scopes; they never access the
         // filesystem, shell, or network and should not interrupt every task
         // with an approval prompt.
-        // Messaging the user reaches nobody else, so it doesn't ask either.
-        if matches!(tool, "save_memory" | "recall_memory" | "message_user") {
+        // These are bounded communication and memory operations. Peer
+        // messages create a normal queued Teammate run, with permissions
+        // intersected between sender and recipient and strict exchange caps.
+        // They should not require a user approval for every conversation turn.
+        if matches!(
+            tool,
+            "save_memory" | "recall_memory" | "message_user" | "message_teammate"
+        ) {
             return PermissionDecision::Allow;
         }
         if tool == "http_request" && mutating && self.require_approval_for_mutations {
@@ -374,6 +384,9 @@ pub struct AgentConfiguration {
     pub task_budget_usd: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_token_budget: Option<u64>,
+    /// Auto mode: shell commands judged safe run without asking, as with
+    /// `/auto` in a Code session. Everything else still asks.
+    pub auto_mode: bool,
 }
 
 impl Default for AgentConfiguration {
@@ -398,6 +411,7 @@ impl Default for AgentConfiguration {
             daily_token_budget: None,
             task_budget_usd: None,
             task_token_budget: None,
+            auto_mode: false,
         }
     }
 }
@@ -3278,10 +3292,22 @@ impl RuntimeStore {
         let timestamp = now();
         let id = new_id("task");
         let origin = format!("{PEER_ORIGIN_PREFIX}{}", sender.id);
-        let ceiling = sender_permissions.intersect(&effective_permissions(&target.configuration));
+        let mut ceiling =
+            sender_permissions.intersect(&effective_permissions(&target.configuration));
         let workspace = target.configuration.workspace.clone();
         if let Some(path) = workspace.as_deref() {
             validate_workspace(path, &target.configuration)?;
+        }
+        // The recipient works in its own workspace. Without the user's
+        // approval it must not use it for a sender confined to a different
+        // one, or a sender could carry its files out. Deny by default: keep
+        // only tools that cannot touch a workspace, so every other tool
+        // (built-in, plugin or MCP) asks the user.
+        if !same_workspace(sender_task.workspace.as_deref(), workspace.as_deref()) {
+            ceiling.auto_approve_read_only = false;
+            ceiling
+                .allowed_tools
+                .retain(|tool| WORKSPACE_FREE_TOOLS.contains(&tool.as_str()));
         }
         {
             let mut db = self.db()?;
@@ -3400,9 +3426,7 @@ impl RuntimeStore {
                 )
             }
             TaskStatus::Completed
-                if task.parent_task_id.is_none()
-                    && (task.conversation_id == main_conversation_id(&task.agent_id)
-                        || groups::team_of(&task.conversation_id).is_some()) =>
+                if task.parent_task_id.is_none() && self.list_child_tasks(&task.id)?.is_empty() =>
             {
                 let reply = self.task_text_response(&task.id)?;
                 let may_be_silent =
@@ -3411,7 +3435,12 @@ impl RuntimeStore {
                     return Ok(());
                 }
                 self.hand_off_group_mentions(task, &reply)?;
-                self.notify(&task.agent_id, &task.id, "reply", &message_preview(&reply))
+                self.notify(
+                    &task.agent_id,
+                    &task.id,
+                    "completed",
+                    &format!("{}: {}", task.title, message_preview(&reply)),
+                )
             }
             TaskStatus::Failed if task.is_background() => self.notify(
                 &task.agent_id,
@@ -4206,6 +4235,34 @@ fn enable_teammate_network_tools(configuration: &mut AgentConfiguration) {
     }
 }
 
+/// Whether two task workspaces are the same directory. A missing workspace
+/// matches nothing, so it never widens what a peer run may read.
+fn same_workspace(left: Option<&str>, right: Option<&str>) -> bool {
+    let (Some(left), Some(right)) = (left, right) else {
+        return false;
+    };
+    match (
+        PathBuf::from(left).canonicalize(),
+        PathBuf::from(right).canonicalize(),
+    ) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
+}
+
+/// Whether a Teammate's auto mode covers this run: only one the user started
+/// directly. Runs from another Teammate (a message or a delegation), from a
+/// schedule or event trigger, or that a Teammate began on its own still ask,
+/// because their request may come from content the user never saw.
+pub fn auto_mode_applies(configuration: &AgentConfiguration, task: &TaskRecord) -> bool {
+    configuration.auto_mode
+        && task.permission_ceiling.is_none()
+        && task.parent_task_id.is_none()
+        && task.schedule_id.is_none()
+        && task.origin_trigger_id.is_none()
+        && !task.is_teammate_initiated()
+}
+
 pub(crate) fn validate_workspace(path: &str, configuration: &AgentConfiguration) -> Result<()> {
     let canonical = PathBuf::from(path)
         .canonicalize()
@@ -4358,6 +4415,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn auto_mode_covers_only_runs_the_user_started() {
+        let store = RuntimeStore::open_in_memory_for_tests();
+        let configuration = AgentConfiguration {
+            auto_mode: true,
+            ..Default::default()
+        };
+        let ada = store
+            .create_agent("Ada", None, AgentKind::Teammates, configuration.clone())
+            .unwrap();
+        let mut task = store
+            .create_task(&ada.id, "Tidy the repo", None, None, false, None)
+            .unwrap();
+        assert!(auto_mode_applies(&configuration, &task));
+        assert!(!auto_mode_applies(&AgentConfiguration::default(), &task));
+        let started_elsewhere: [fn(&mut TaskRecord); 5] = [
+            |task| task.permission_ceiling = Some(PermissionProfile::default()),
+            |task| task.parent_task_id = Some("task_parent".into()),
+            |task| task.schedule_id = Some("schedule_daily".into()),
+            |task| task.origin_trigger_id = Some("trigger_inbox".into()),
+            |task| task.checkpoint = Some(serde_json::json!({ "kind": TEAMMATE_MESSAGE_KIND })),
+        ];
+        for change in started_elsewhere {
+            let mut other = task.clone();
+            change(&mut other);
+            assert!(!auto_mode_applies(&configuration, &other), "{other:?}");
+        }
+        task.request = "still mine".into();
+        assert!(auto_mode_applies(&configuration, &task));
+    }
+
+    #[test]
+    fn auto_mode_is_off_in_older_stored_configurations() {
+        let stored: AgentConfiguration = serde_json::from_str(r#"{"system_prompt":""}"#).unwrap();
+        assert!(!stored.auto_mode);
+    }
+
+    #[test]
     fn unprompted_messages_cannot_load_remote_content() {
         let safe = without_auto_loading_media(
             "See !![pic](https://x.test/?q=secret)\n```LUMA\n{\"type\":\"image\"}\n```\n~~~ luma",
@@ -4422,6 +4516,102 @@ mod tests {
             send(&task, "Bo").unwrap();
         }
         assert!(send(&task, "Bo").is_err());
+    }
+
+    #[test]
+    fn peer_runs_in_another_workspace_ask_before_reading_it() {
+        let store = RuntimeStore::open_in_memory_for_tests();
+        let (shared, private) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let create = |name: &str, workspace: &Path| {
+            let path = workspace.display().to_string();
+            let configuration = AgentConfiguration {
+                workspace: Some(path.clone()),
+                allowed_workspaces: vec![path],
+                permissions: PermissionProfile {
+                    auto_approve_read_only: true,
+                    allowed_tools: vec![
+                        "read_file".into(),
+                        "run_command".into(),
+                        "mcp__files__read".into(),
+                        "web_search".into(),
+                    ],
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            store
+                .create_agent(name, None, AgentKind::Teammates, configuration)
+                .unwrap()
+        };
+        let ada = create("Ada", shared.path());
+        create("Bo", shared.path());
+        create("Cy", private.path());
+        let task = store
+            .create_task(
+                &ada.id,
+                "Plan",
+                None,
+                Some(shared.path().display().to_string()),
+                false,
+                None,
+            )
+            .unwrap();
+        let task = store.claim_queued_task(&task.id).unwrap().unwrap();
+        let send = |to: &str| {
+            store
+                .send_peer_message(
+                    &task.id,
+                    &ada.id,
+                    to,
+                    "Please look",
+                    &effective_permissions(&ada.configuration),
+                )
+                .unwrap()
+                .permission_ceiling
+                .unwrap()
+        };
+
+        // A peer in the same workspace may read it as before.
+        let same = send("Bo");
+        assert!(same.auto_approve_read_only);
+        assert_eq!(same.decide("read_file", false), PermissionDecision::Allow);
+
+        // A peer in another workspace asks first, even for allowed readers,
+        // but keeps the tools that do not touch its files.
+        let other = send("Cy");
+        assert!(!other.auto_approve_read_only);
+        assert_eq!(
+            other.decide("read_file", false),
+            PermissionDecision::RequireApproval
+        );
+        assert_eq!(
+            other.decide("list_directory", false),
+            PermissionDecision::RequireApproval
+        );
+        for tool in ["run_command", "mcp__files__read", "load_skill"] {
+            assert_eq!(
+                other.decide(tool, false),
+                PermissionDecision::RequireApproval,
+                "{tool}"
+            );
+        }
+        assert_eq!(other.allowed_tools, ["fetch_url", "web_search"]);
+        assert_eq!(same.decide("run_command", false), PermissionDecision::Allow);
+        assert_eq!(
+            other.decide("message_teammate", true),
+            PermissionDecision::Allow
+        );
+    }
+
+    #[test]
+    fn workspaces_match_only_when_both_name_the_same_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().display().to_string();
+        let dotted = directory.path().join(".").display().to_string();
+        assert!(same_workspace(Some(&path), Some(&dotted)));
+        assert!(!same_workspace(Some(&path), None));
+        assert!(!same_workspace(None, None));
+        assert!(!same_workspace(Some(&path), Some("/elsewhere")));
     }
 
     #[test]
@@ -4620,6 +4810,47 @@ mod tests {
         let presence = store.agent_presence().unwrap();
         let ada = presence.iter().find(|p| p.agent_id == agent.id).unwrap();
         assert_eq!(ada.preview.as_deref(), Some("Fares dropped."));
+    }
+
+    #[test]
+    fn private_teammate_conversations_notify_when_the_task_finishes() {
+        let store = RuntimeStore::open_in_memory_for_tests();
+        let agent = store
+            .create_agent("Ada", None, AgentKind::Teammates, Default::default())
+            .unwrap();
+        let task = store
+            .create_task(&agent.id, "Research the release", None, None, false, None)
+            .unwrap();
+        assert_ne!(task.conversation_id, main_conversation_id(&agent.id));
+        store
+            .transition_task(&task.id, TaskStatus::Running, None, None)
+            .unwrap();
+        store
+            .append_event(
+                Some(&agent.id),
+                Some(&task.id),
+                "task.agent_event",
+                serde_json::json!({"type":"TextDelta","data":"The release is ready."}),
+            )
+            .unwrap();
+
+        store
+            .transition_task(&task.id, TaskStatus::Completed, None, None)
+            .unwrap();
+
+        let notifications = store
+            .events_since(0, 100)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.event_type == "teammate.notification")
+            .collect::<Vec<_>>();
+        assert_eq!(notifications.len(), 1);
+        assert_eq!(notifications[0].payload["reason"], "completed");
+        assert_eq!(notifications[0].payload["name"], "Ada");
+        assert_eq!(
+            notifications[0].payload["body"],
+            "Research the release: The release is ready."
+        );
     }
 
     #[test]
@@ -5792,6 +6023,13 @@ mod tests {
         store
             .transition_task(&parent.id, TaskStatus::Completed, None, None)
             .unwrap();
+        assert!(
+            store
+                .events_since(0, 100)
+                .unwrap()
+                .iter()
+                .all(|event| event.event_type != "teammate.notification")
+        );
 
         let recovered = store.recover_after_restart().unwrap();
         assert_eq!(recovered.len(), 1);
@@ -6192,6 +6430,21 @@ mod tests {
         assert_eq!(
             profile.decide("write_file", true),
             PermissionDecision::RequireApproval
+        );
+    }
+
+    #[test]
+    fn teammates_can_message_each_other_without_approval_but_explicit_denials_win() {
+        let mut profile = PermissionProfile::default();
+        assert_eq!(
+            profile.decide("message_teammate", true),
+            PermissionDecision::Allow
+        );
+
+        profile.denied_tools.push("message_teammate".into());
+        assert_eq!(
+            profile.decide("message_teammate", true),
+            PermissionDecision::Deny
         );
     }
 

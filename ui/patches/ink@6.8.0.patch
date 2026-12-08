@@ -1,5 +1,93 @@
+diff --git a/build/components/App.js b/build/components/App.js
+index c80a9bfe2cca435b949819bbfb82963f8c14b5f8..35f0bbd7edb1f5418d4f342935b9094e7048a73f 100644
+--- a/build/components/App.js
++++ b/build/components/App.js
+@@ -39,7 +39,7 @@ function App({ children, stdin, stdout, stderr, writeToStdout, writeToStderr, ex
+         if (!pendingInputFlushRef.current) {
+             return;
+         }
+-        clearImmediate(pendingInputFlushRef.current);
++        clearTimeout(pendingInputFlushRef.current);
+         pendingInputFlushRef.current = undefined;
+     }, []);
+     // Determines if TTY is supported on the provided stdin
+@@ -88,14 +88,15 @@ function App({ children, stdin, stdout, stderr, writeToStdout, writeToStderr, ex
+     }, [handleInput]);
+     const schedulePendingInputFlush = useCallback(() => {
+         clearPendingInputFlush();
+-        pendingInputFlushRef.current = setImmediate(() => {
++        const { ms, drop } = inputParserRef.current.pendingWait();
++        pendingInputFlushRef.current = setTimeout(() => {
+             pendingInputFlushRef.current = undefined;
+             const pendingEscape = inputParserRef.current.flushPendingEscape();
+-            if (!pendingEscape) {
++            if (!pendingEscape || drop) {
+                 return;
+             }
+             emitInput(pendingEscape);
+-        });
++        }, ms);
+     }, [clearPendingInputFlush, emitInput]);
+     const handleReadable = useCallback(() => {
+         clearPendingInputFlush();
+diff --git a/build/input-parser.js b/build/input-parser.js
+index 6b5e1ad3b684b93f83a9655a8c6cc2dadcaa93db..f3653145b4d34825aea2161d108b489fb1ef965a 100644
+--- a/build/input-parser.js
++++ b/build/input-parser.js
+@@ -47,6 +47,26 @@ const parseSs3Sequence = (input, startIndex, prefixLength) => {
+         nextIndex,
+     };
+ };
++// A terminal's reply to a background colour query (OSC 11) must arrive as one
++// event. Split at ESC ] it would reach text fields as ordinary typing.
++const backgroundReply = '\u001B]11;';
++const parseBackgroundReply = (input, startIndex) => {
++    for (let index = startIndex + backgroundReply.length; index < input.length; index++) {
++        if (input[index] === '\u0007') {
++            return { sequence: input.slice(startIndex, index + 1), nextIndex: index + 1 };
++        }
++        if (input[index] === escape) {
++            if (index + 1 === input.length) {
++                return 'pending';
++            }
++            if (input[index + 1] !== '\\') {
++                return undefined;
++            }
++            return { sequence: input.slice(startIndex, index + 2), nextIndex: index + 2 };
++        }
++    }
++    return 'pending';
++};
+ const parseControlSequence = (input, startIndex, prefixLength) => {
+     const sequenceType = input[startIndex + prefixLength];
+     if (sequenceType === undefined) {
+@@ -91,7 +111,9 @@ const parseKeypresses = (input) => {
+         if (escapeIndex === input.length - 1) {
+             return pendingFrom(escapeIndex);
+         }
+-        const parsedSequence = parseControlSequence(input, escapeIndex, 1);
++        const parsedSequence = input.startsWith(backgroundReply, escapeIndex)
++            ? parseBackgroundReply(input, escapeIndex)
++            : parseControlSequence(input, escapeIndex, 1);
+         if (parsedSequence === 'pending') {
+             return pendingFrom(escapeIndex);
+         }
+@@ -135,6 +157,13 @@ export const createInputParser = () => {
+             pending = parsedInput.pending;
+             return parsedInput.events;
+         },
++        // How long to wait for the rest of a pending sequence. A lone Escape is
++        // a key, so the wait is short. A started mouse or colour report is not
++        // typing: wait longer, then drop it.
++        pendingWait() {
++            const report = pending.startsWith('\u001B[<') || pending.startsWith(backgroundReply);
++            return report ? { ms: 500, drop: true } : { ms: 20, drop: false };
++        },
+         hasPendingEscape() {
+             return pending.startsWith(escape);
+         },
 diff --git a/build/log-update.js b/build/log-update.js
-index 73e297d0185fa4861c33eaa11761d1418588f0c9..0acef9eb6def98c22e57c5d7b9ca10b50ba84d58 100644
+index 73e297d0185fa4861c33eaa11761d1418588f0c9..933d56c33e9a27e7af647496edefe7e7c7b23463 100644
 --- a/build/log-update.js
 +++ b/build/log-update.js
 @@ -161,7 +161,12 @@ const createIncremental = (stream, { showCursor = false } = {}) => {

@@ -350,6 +350,11 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
         store.save_run_permissions(&task, &permissions)?;
     }
     agent.set_permission_profile(permissions);
+    if crate::runtime::auto_mode_applies(&agent_record.configuration, &task) {
+        let auto_mode = crate::safety::AutoMode::default();
+        auto_mode.set(true);
+        agent.set_auto_mode(auto_mode);
+    }
     agent.set_budget(crate::budget::BudgetGuard::new(
         store.clone(),
         &agent_record.id,
@@ -539,6 +544,16 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
              parallel, but only one at a time can change files in a workspace. When all\n\
              children finish, Luma automatically queues a continuation with their results. Review\n\
              those results before claiming delegated work is complete."
+                .to_owned(),
+        );
+        agent.add_system_context(
+            "# Pages design capability\n\n\
+             You can design and build complete web pages with the Pages workflow. When the user\n\
+             asks for a page, landing page, website, or visual web experience, discover and load\n\
+             the bundled `pages` skill with list_skills and load_skill before implementation.\n\
+             Inspect the existing workspace and preserve its stack. Build a real responsive page,\n\
+             make its controls work, and verify it with the available project checks and browser\n\
+             preview when permissions allow. Do not stop at a wireframe or a design description."
                 .to_owned(),
         );
         agent.add_system_context(

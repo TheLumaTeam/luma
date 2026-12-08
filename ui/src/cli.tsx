@@ -12,6 +12,8 @@ import { App } from "./App";
 import { TeammatesManager } from "./TeammatesManager";
 import { LumaClient } from "./client";
 import { userError } from "./errors";
+import { detectMode, queryBackground } from "./terminalBackground";
+import { setMode } from "./theme";
 import { startDesktopServer, stopDesktopServer } from "./server";
 import { repair, update } from "./update";
 import type { ClientMessage, ServerEvent } from "./protocol";
@@ -19,7 +21,16 @@ import type { AgentConfiguration, AgentKind, MemoryScope } from "./protocol";
 
 type RequestEvent = Extract<ServerEvent, { data: { request_id: string } }>;
 
+/** Must run before Ink starts reading the terminal. */
+async function applyTerminalTheme() {
+  const mode = await detectMode(process.env, () =>
+    queryBackground(process.stdin, process.stdout),
+  );
+  setMode(mode, "NO_COLOR" in process.env);
+}
+
 async function launchInteractive(initialSetup = false) {
+  await applyTerminalTheme();
   const instance = render(
     <React.StrictMode>
       <App initialSetup={initialSetup} />
@@ -36,6 +47,7 @@ async function launchInteractive(initialSetup = false) {
 }
 
 async function launchTeammates() {
+  await applyTerminalTheme();
   const instance = render(
     <React.StrictMode>
       <TeammatesManager />

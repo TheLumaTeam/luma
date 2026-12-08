@@ -1,0 +1,1160 @@
+/*
+ * Luma desktop system: "Two lights".
+ *
+ * The app icon is two overlapping discs, cobalt and amber. The two lights are
+ * the two workspaces: Code is lit cobalt; Teammates takes the colour of the
+ * teammate you're talking to (amber when none). Everything else is one
+ * graphite ground, hairline dividers and type. Both workspaces talk in chat
+ * bubbles: yours on the right in the workspace light, replies on the left,
+ * split into short texts the way a person sends them.
+ *
+ * Loaded last. Every app rule is scoped under #root, so it outranks the older
+ * class-stacked selectors in index.css, design.css and the polish layers
+ * without !important. Rules for portalled UI (menus, dialogs) use `html body`.
+ */
+
+/* ---------------------------------------------------------------- tokens */
+
+html[data-theme="luma"] {
+  --two-cobalt: #6e8bf7;
+  --two-amber: #f2914f;
+
+  --luma-bg: #18191c;
+  --luma-surface: #1b1c20;
+  --luma-surface-raised: #222429;
+  --luma-surface-hover: #26282e;
+  --luma-border: rgba(233, 234, 238, 0.07);
+  --luma-border-strong: rgba(233, 234, 238, 0.13);
+  --luma-text: #e9eaee;
+  --luma-text-secondary: #a9acb5;
+  --luma-text-muted: #767a84;
+  --luma-success: #5fcb8e;
+  --luma-danger: #f0736a;
+  --luma-warning: #e8b54a;
+  --luma-selection: rgba(110, 139, 247, 0.26);
+  --luma-on-accent: #121316;
+  --luma-scrim: rgba(10, 11, 13, 0.62);
+
+  --two-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 10px 30px -12px rgba(0, 0, 0, 0.55);
+  --two-shadow-pop: 0 18px 48px -16px rgba(0, 0, 0, 0.7), 0 0 0 1px var(--luma-border-strong);
+}
+
+html[data-theme="luma"][data-appearance="light"] {
+  --two-cobalt: #3d5fe0;
+  --two-amber: #c35f1c;
+
+  --luma-bg: #f3f4f6;
+  --luma-surface: #eff0f3;
+  --luma-surface-raised: #ffffff;
+  --luma-surface-hover: #e6e8ec;
+  --luma-border: rgba(23, 24, 27, 0.08);
+  --luma-border-strong: rgba(23, 24, 27, 0.15);
+  --luma-text: #17181b;
+  --luma-text-secondary: #4a4d56;
+  --luma-text-muted: #767a84;
+  --luma-success: #1f8a52;
+  --luma-danger: #c8382f;
+  --luma-warning: #a86b06;
+  --luma-selection: rgba(61, 95, 224, 0.18);
+  --luma-on-accent: #ffffff;
+  --luma-scrim: rgba(23, 24, 27, 0.32);
+
+  --two-shadow: 0 1px 2px rgba(23, 24, 27, 0.06), 0 8px 24px -12px rgba(23, 24, 27, 0.18);
+  --two-shadow-pop: 0 18px 44px -18px rgba(23, 24, 27, 0.32), 0 0 0 1px var(--luma-border-strong);
+}
+
+/* The other palettes keep their own colours; they now also get their own
+   grounds instead of all sharing #101010. */
+html[data-theme="midnight"] {
+  --luma-bg: #0e1220; --luma-surface: #111628; --luma-surface-raised: #182036; --luma-surface-hover: #1d2640;
+}
+html[data-theme="nord"] {
+  --luma-bg: #2e3440; --luma-surface: #313845; --luma-surface-raised: #3b4252; --luma-surface-hover: #434c5e;
+}
+html[data-theme="dracula"] {
+  --luma-bg: #282a36; --luma-surface: #2b2d3a; --luma-surface-raised: #343746; --luma-surface-hover: #3c3f51;
+}
+html[data-theme="solarized"] {
+  --luma-bg: #002b36; --luma-surface: #03313d; --luma-surface-raised: #073642; --luma-surface-hover: #0b3f4c;
+}
+html[data-theme="solarized"][data-appearance="light"] {
+  --luma-bg: #fdf6e3; --luma-surface: #f7f0dc; --luma-surface-raised: #fffbef; --luma-surface-hover: #eee8d5;
+}
+html:not([data-theme="luma"]) {
+  --two-shadow: 0 10px 30px -12px rgba(0, 0, 0, 0.5);
+  --two-shadow-pop: 0 18px 48px -16px rgba(0, 0, 0, 0.65), 0 0 0 1px var(--luma-border-strong);
+}
+
+/* The workspace light. Set on the shell so it beats the older per-workspace
+   accent rules; a custom accent from Settings still wins. */
+html[data-theme="luma"]:not([data-custom-accent="true"]) #root .luma-app-shell[data-workspace="code"],
+html[data-theme="luma"]:not([data-custom-accent="true"])[data-workspace-mode="code"] body {
+  --luma-accent: var(--two-cobalt);
+}
+/* Teammates takes the colour of the teammate you're talking to (set by the
+   app from its mascot). With none selected, Luma uses amber and the other
+   themes keep their own accent. This wins over a custom accent on purpose. */
+html { --theme-accent: var(--luma-accent); --theme-on-accent: var(--luma-on-accent); }
+html[data-theme="luma"]:not([data-custom-accent="true"]) { --theme-accent: var(--two-amber); }
+html[data-appearance="dark"] { --teammate-accent: var(--teammate-accent-dark); --teammate-on: var(--teammate-on-dark); }
+html[data-appearance="light"] { --teammate-accent: var(--teammate-accent-light); --teammate-on: var(--teammate-on-light); }
+/* The older stylesheets read these names; give them the same contrast-checked colour. */
+html { --luma-teammate-accent: var(--teammate-accent); --luma-teammate-on-accent: var(--teammate-on); }
+html[data-workspace-mode="teammates"] #root .luma-app-shell[data-workspace="teammates"][data-workspace],
+html[data-workspace-mode="teammates"][data-workspace-mode] body {
+  --luma-accent: var(--teammate-accent, var(--theme-accent));
+  --luma-on-accent: var(--teammate-on, var(--theme-on-accent));
+}
+html #root .luma-app-shell,
+html body {
+  --luma-accent-soft: color-mix(in srgb, var(--luma-accent) 14%, transparent);
+  --luma-accent-line: color-mix(in srgb, var(--luma-accent) 55%, transparent);
+  --luma-accent-glow: transparent;
+  --luma-panel-radius: 10px;
+  --luma-control-radius: 7px;
+  --two-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --two-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --two-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --two-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+html body {
+  font-family: var(--two-ui);
+  font-size: 13px;
+  line-height: 1.5;
+  font-feature-settings: "cv11", "ss01";
+  letter-spacing: 0;
+}
+
+html body ::selection { background: var(--luma-selection); }
+
+/* ----------------------------------------------------------------- shell */
+
+#root .luma-app-shell {
+  background: var(--luma-bg);
+  color: var(--luma-text);
+}
+
+#root .luma-main-surface,
+#root .luma-view-transition,
+#root .luma-code-workspace,
+#root .luma-agent-view,
+#root .luma-teammates-content,
+#root .luma-teammates-stage {
+  background: var(--luma-bg);
+}
+
+/* Buttons answer the pointer: a background step on hover, a press on click. */
+#root button { transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, transform 90ms ease, opacity 120ms ease; }
+#root button:not(:disabled):active { transform: scale(0.97); }
+#root :focus-visible,
+html body :focus-visible {
+  outline: 2px solid var(--luma-accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+#root .luma-prompt-input:focus-visible { outline: none; }
+
+/* --------------------------------------------------------------- sidebar */
+
+#root .luma-sidebar-slot .luma-sidebar {
+  background: var(--luma-bg);
+  border-right: 1px solid var(--luma-border);
+  box-shadow: none;
+}
+#root .luma-sidebar-slot .luma-sidebar[data-sidebar-blur="true"] {
+  background: color-mix(in srgb, var(--luma-bg) 88%, transparent);
+  backdrop-filter: blur(24px) saturate(1.2);
+}
+#root .luma-sidebar-resize { background: transparent; }
+#root .luma-sidebar-resize:hover { background: var(--luma-accent-line); }
+
+#root .luma-sidebar-brand { padding-inline: 14px; }
+#root .luma-sidebar-icon-button,
+#root .luma-inspector-icon-button {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--luma-text-muted);
+  box-shadow: none;
+}
+#root .luma-sidebar-icon-button:hover,
+#root .luma-inspector-icon-button:hover {
+  background: var(--luma-surface-hover);
+  color: var(--luma-text);
+}
+
+/* Workspace switcher: the code mark and a mascot. The active side is lit in
+   its own workspace colour. */
+#root .luma-primary-switcher {
+  --sw-pad: 3px;
+  --sw-gap: 2px;
+  position: relative;
+  display: flex;
+  height: auto;
+  min-height: 0;
+  box-sizing: border-box;
+  align-items: stretch;
+  margin: 2px 14px 16px;
+  padding: var(--sw-pad);
+  gap: var(--sw-gap);
+  border: 1px solid var(--luma-border);
+  border-radius: 10px;
+  background: var(--luma-bg);
+  box-shadow: none;
+}
+#root .luma-primary-switcher-indicator {
+  position: absolute;
+  top: var(--sw-pad);
+  bottom: var(--sw-pad);
+  left: var(--sw-pad);
+  width: calc((100% - 2 * var(--sw-pad) - var(--sw-gap)) / 2);
+  height: auto;
+  margin: 0;
+  border-radius: 7px;
+  background: var(--luma-surface-raised);
+  box-shadow: 0 0 0 1px var(--luma-border-strong);
+  transform: translateX(0);
+  transition: transform 220ms var(--two-ease);
+}
+#root .luma-primary-switcher[data-mode="teammates"] .luma-primary-switcher-indicator {
+  transform: translateX(calc(100% + var(--sw-gap)));
+}
+#root .luma-primary-switcher button {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 28px;
+  min-height: 28px;
+  margin: 0;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--luma-text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+}
+#root .luma-primary-switcher button:hover,
+#root .luma-primary-switcher button[data-active="true"] { color: var(--luma-text); background: transparent; }
+#root .luma-primary-switcher button > svg,
+#root .luma-primary-switcher-mascot {
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  transform: none;
+}
+#root .luma-primary-switcher-mascot { width: 18px; height: 18px; }
+#root .luma-primary-switcher button > svg { color: inherit; opacity: 0.8; transition: color 160ms ease, opacity 160ms ease; }
+#root .luma-primary-switcher button:first-of-type[data-active="true"] > svg { color: var(--two-cobalt, var(--luma-accent)); opacity: 1; }
+#root .luma-primary-switcher-mascot .luma-mascot-stage { --m-color: var(--luma-text-muted) !important; transition: filter 160ms ease; }
+#root .luma-primary-switcher button:last-of-type:hover .luma-mascot-stage { --m-color: var(--luma-text-secondary) !important; }
+#root .luma-primary-switcher button:last-of-type[data-active="true"] .luma-mascot-stage { --m-color: var(--luma-accent) !important; }
+
+/* Section headings: sentence case, quiet, no tracking. */
+#root .luma-kicker,
+#root .luma-teammate-sidebar-heading,
+#root .luma-teammate-sidebar-heading span {
+  color: var(--luma-text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* Rows: one height, one hover, one selected state with the workspace rail. */
+#root .luma-sidebar .luma-chat-row,
+#root .luma-sidebar .luma-workspace-nav,
+#root .luma-sidebar .luma-teammate-nav-item,
+#root .luma-sidebar .luma-new-chat > button,
+#root .luma-sidebar .luma-sidebar-search,
+#root .luma-sidebar .luma-teammate-add-button {
+  position: relative;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--luma-text-secondary);
+}
+#root .luma-sidebar .luma-chat-row:hover,
+#root .luma-sidebar .luma-workspace-nav:hover,
+#root .luma-sidebar .luma-teammate-nav-item:hover,
+#root .luma-sidebar .luma-new-chat > button:hover,
+#root .luma-sidebar .luma-sidebar-search:hover,
+#root .luma-sidebar .luma-teammate-add-button:hover {
+  background: var(--luma-surface-hover);
+  color: var(--luma-text);
+}
+#root .luma-sidebar .luma-chat-row[data-active="true"],
+#root .luma-sidebar .luma-workspace-nav[data-active="true"],
+#root .luma-sidebar .luma-teammate-nav-item.is-selected {
+  background: var(--luma-surface-raised) !important;
+  color: var(--luma-text) !important;
+  box-shadow: none;
+}
+#root .luma-sidebar .luma-chat-row[data-active="true"]::before,
+#root .luma-sidebar .luma-workspace-nav[data-active="true"]::before,
+#root .luma-sidebar .luma-teammate-nav-item.is-selected::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 10px;
+  bottom: 10px;
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--luma-accent);
+}
+#root .luma-sidebar-projects button[aria-pressed] { position: relative; border-radius: 7px; }
+#root .luma-sidebar-projects button[aria-pressed="true"] {
+  background: var(--luma-surface-raised);
+  color: var(--luma-text);
+}
+#root .luma-sidebar-projects button[aria-pressed="true"]::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 8px;
+  bottom: 8px;
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--luma-accent);
+}
+#root .luma-chat-row-select { color: inherit; font-size: 13px; }
+#root .luma-chat-row-time,
+#root .luma-presence-time {
+  color: var(--luma-text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+#root .luma-presence-name { font-weight: 600; font-size: 13px; }
+#root .luma-presence-status { font-size: 12px; color: var(--luma-text-muted); }
+#root .luma-presence-status[data-tone="live"] { color: var(--luma-accent); }
+
+#root .luma-sidebar-footer {
+  border-top: 1px solid var(--luma-border);
+  background: transparent;
+}
+#root .luma-sidebar-account { border-radius: 7px; background: transparent; }
+#root .luma-sidebar-account:hover { background: var(--luma-surface-hover); }
+#root .luma-sidebar-account-avatar {
+  background: var(--luma-surface-raised);
+  color: var(--luma-text);
+  box-shadow: 0 0 0 1px var(--luma-border-strong);
+  font-weight: 600;
+}
+
+/* ---------------------------------------------------------------- header */
+
+#root .luma-conversation-header,
+#root .luma-teammate-header {
+  min-height: 52px;
+  border-bottom: 1px solid var(--luma-border);
+  background: var(--luma-bg);
+  box-shadow: none;
+}
+#root .luma-conversation-header h1,
+#root .luma-conversation-header h2,
+#root .luma-teammate-header h1,
+#root .luma-teammate-header h2 {
+  font-family: var(--two-display);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+}
+#root .luma-conversation-location {
+  font-family: var(--two-mono);
+  font-size: 11px;
+  color: var(--luma-text-muted);
+}
+
+/* Status: a coloured dot and a word, not a filled pill. */
+#root .luma-activity-pill,
+#root .luma-activity-pill[data-status-color] {
+  height: 22px;
+  padding: 0 8px 0 7px;
+  gap: 6px;
+  border: 1px solid var(--luma-border-strong) !important;
+  border-radius: 999px;
+  background: transparent !important;
+  color: var(--luma-text-secondary) !important;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+#root .luma-activity-pill i { width: 6px; height: 6px; border-radius: 50%; background: var(--luma-text-muted); }
+#root .luma-activity-pill[data-status-color="blue"] i { background: var(--luma-accent); }
+#root .luma-activity-pill[data-status-color="green"] i { background: var(--luma-success); }
+#root .luma-activity-pill[data-status-color="amber"] i { background: var(--luma-warning); }
+#root .luma-activity-pill[data-status-color="red"] i { background: var(--luma-danger); }
+#root .luma-activity-pill[data-status-color="red"] { color: var(--luma-danger) !important; }
+
+#root .luma-conversation-action,
+#root .luma-side-thread-button {
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--luma-text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: none;
+}
+#root .luma-conversation-action:hover,
+#root .luma-side-thread-button:hover {
+  background: var(--luma-surface-hover);
+  color: var(--luma-text);
+}
+
+#root .luma-session-tabs {
+  border-bottom: 1px solid var(--luma-border);
+  background: var(--luma-bg);
+}
+#root .luma-session-tab {
+  border: 0;
+  border-radius: 7px 7px 0 0;
+  background: transparent;
+  color: var(--luma-text-muted);
+}
+#root .luma-session-tab[data-active="true"] {
+  background: transparent;
+  color: var(--luma-text);
+  box-shadow: inset 0 -2px 0 var(--luma-accent);
+}
+#root .luma-session-tab:hover { color: var(--luma-text); }
+#root .luma-session-tab > button {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+}
+#root .luma-session-tab[data-active="true"] { border: 0 !important; outline: 0; }
+
+/* ------------------------------------------------------------- code chat */
+/* Code reads like the Teammates chat: your messages on the right in cobalt,
+   Luma's replies as a run of bubbles beside the Luma mark, steps as quiet
+   lines between them. */
+
+#root .luma-agent-transcript {
+  max-width: 760px;
+  padding: 24px 28px 36px;
+}
+#root .luma-agent-transcript > * { position: relative; }
+#root .luma-agent-transcript > * + * { margin-top: 10px; }
+#root .luma-agent-transcript > .luma-message-row.is-user { margin-top: 22px; }
+#root .luma-agent-transcript > .luma-message-row.is-user:first-child { margin-top: 0; }
+
+#root .luma-message-row { display: flex; gap: 10px; }
+#root .luma-message-row::before,
+#root .luma-message-row::after { content: none; display: none; }
+#root .luma-message-row.is-user { justify-content: flex-end; padding-left: 15%; }
+#root .luma-message-row.is-assistant { align-items: flex-end; }
+#root .luma-message-row.is-assistant .luma-message-mark {
+  position: sticky;
+  bottom: 0;
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  margin-bottom: 2px;
+  border-radius: 50%;
+  background: var(--luma-surface-raised);
+  box-shadow: 0 0 0 1px var(--luma-border);
+  color: var(--luma-accent);
+}
+#root .luma-message-row.is-assistant .luma-message-mark svg { width: 13px; height: 13px; }
+#root .luma-message-bubbles {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
+}
+/* Steps line up with the bubbles, past the mark. */
+#root .luma-agent-transcript > .luma-tool-group { margin-left: 36px; }
+
+#root .luma-tool-group-trigger {
+  min-height: 28px;
+  padding: 0 8px;
+  margin-left: -8px;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--luma-text-muted);
+  font-size: 12.5px;
+}
+#root .luma-tool-group-trigger:hover { background: var(--luma-surface-hover); color: var(--luma-text-secondary); }
+#root .luma-tool-group-count {
+  color: var(--luma-text-muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+#root .luma-message-content code,
+#root .luma-teammate-assistant-bubble code {
+  font-family: var(--two-mono);
+  font-size: 0.86em;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--luma-surface-raised);
+  box-shadow: 0 0 0 1px var(--luma-border);
+}
+#root .luma-message-content pre,
+#root .luma-teammate-assistant-bubble pre {
+  font-family: var(--two-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  border: 1px solid var(--luma-border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--luma-surface-raised) 70%, var(--luma-bg));
+}
+#root .luma-message-content pre code,
+#root .luma-teammate-assistant-bubble pre code { padding: 0; background: none; box-shadow: none; }
+#root .luma-message-content a,
+#root .luma-teammate-assistant-bubble a {
+  color: var(--luma-text);
+  text-decoration: underline;
+  text-decoration-color: var(--luma-accent-line);
+  text-underline-offset: 3px;
+}
+#root .luma-message-content a:hover,
+#root .luma-teammate-assistant-bubble a:hover { text-decoration-color: var(--luma-accent); }
+
+/* ------------------------------------------------------ teammate chat */
+/* Teammates talk like people: short bubbles, yours on the right in the
+   workspace light, theirs on the left, a run of them grouped under one
+   mascot. */
+
+#root .luma-teammates-content .luma-teammate-history-transition {
+  max-width: 760px;
+  /* Room on the right so your bubbles clear the scrollbar. */
+  padding: 12px 16px 20px 4px;
+}
+#root .luma-teammate-history-transition > * { margin-block: 0; }
+#root .luma-teammate-history-transition > * + * { margin-top: 22px; }
+#root .luma-teammate-history-transition > article[data-continues] { margin-top: 4px; }
+#root .luma-teammate-history-transition > article > * + * { margin-top: 14px; }
+
+#root .luma-bubble,
+#root .luma-teammate-user-row .luma-teammate-user-message {
+  --bubble-r: 18px;
+  --bubble-tight: 6px;
+  position: relative;
+  width: fit-content;
+  max-width: min(78%, 62ch);
+  padding: 8px 13px;
+  border: 0 !important;
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+/* Theirs. */
+#root .luma-bubble.is-them {
+  border-radius: var(--bubble-r);
+  border-bottom-left-radius: var(--bubble-tight);
+  background: var(--luma-surface-raised);
+  box-shadow: 0 0 0 1px var(--luma-border);
+  color: var(--luma-text);
+}
+#root .luma-bubble.is-them + .luma-bubble.is-them { margin-top: 3px; border-top-left-radius: var(--bubble-tight); }
+/* Rich content inside a bubble keeps its own rhythm but loses outer margins. */
+#root .luma-bubble > * > :first-child { margin-top: 0; }
+#root .luma-bubble > * > :last-child { margin-bottom: 0; }
+#root .luma-bubble :is(p, li) { font-size: 14px; line-height: 1.45; }
+#root .luma-bubble:has(pre, table) { max-width: 100%; width: 100%; }
+#root .luma-bubble pre { margin: 6px 0; }
+
+/* Yours. */
+#root .luma-teammate-user-row {
+  position: relative;
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-end;
+  gap: 8px;
+  padding-left: 15%;
+}
+#root .luma-teammate-user-row::before,
+#root .luma-teammate-user-row::after { content: none; display: none; }
+#root .luma-bubble.is-me,
+#root .luma-teammate-user-row .luma-teammate-user-message {
+  border-radius: var(--bubble-r);
+  border-bottom-right-radius: var(--bubble-tight);
+  background: var(--luma-accent) !important;
+  box-shadow: none !important;
+  color: var(--luma-on-accent);
+  font-weight: 450;
+}
+#root .luma-teammate-user-message > p { font-size: inherit; line-height: inherit; color: inherit; }
+#root .luma-teammate-user-message > div { color: color-mix(in srgb, var(--luma-on-accent) 70%, transparent); }
+#root .luma-teammate-user-row .luma-message-time { order: 0; padding-bottom: 6px; opacity: 0; transition: opacity 140ms ease; }
+#root .luma-teammate-user-row:hover .luma-message-time { opacity: 1; }
+
+/* A run of their bubbles, with the mascot at the bottom like a sender photo. */
+#root .luma-teammate-assistant-message {
+  position: relative;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 0;
+}
+#root .luma-teammate-assistant-message::before { content: none; display: none; }
+#root .luma-teammate-assistant-message > .luma-mascot-stage {
+  position: sticky;
+  bottom: 0;
+  flex: 0 0 30px;
+  margin-bottom: 1px;
+}
+#root .luma-teammate-assistant-message > .min-w-0 { padding-top: 0; }
+#root .luma-teammate-assistant-message > .min-w-0 > div:first-child {
+  min-height: 0;
+  margin: 0 0 5px 13px;
+  color: var(--luma-text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+#root .luma-teammate-assistant-bubble {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--luma-text);
+}
+#root .luma-teammate-assistant-bubble > :not(.luma-bubble, button) { align-self: stretch; }
+#root .luma-teammate-assistant-bubble > button {
+  align-self: flex-start;
+  height: 26px;
+  margin-left: 5px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--luma-text-muted);
+  font-size: 12px;
+}
+#root .luma-teammate-assistant-bubble > button:hover { background: var(--luma-surface-hover); color: var(--luma-text); }
+#root .luma-teammate-assistant-bubble > :not(.luma-bubble) + *,
+#root .luma-teammate-assistant-bubble > * + :not(.luma-bubble) { margin-top: 8px; }
+/* Tool steps are a quiet line between bubbles, not a bubble. */
+#root .luma-teammate-assistant-bubble > .luma-tool-group { margin-left: 5px; }
+
+/* Typing. */
+#root .luma-bubble.is-typing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 34px;
+  padding: 0 14px;
+}
+#root .luma-bubble.is-typing span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--luma-text-muted);
+  animation: two-typing 1.2s ease-in-out infinite;
+}
+#root .luma-bubble.is-typing span:nth-child(2) { animation-delay: 0.15s; }
+#root .luma-bubble.is-typing span:nth-child(3) { animation-delay: 0.3s; }
+@keyframes two-typing {
+  0%, 60%, 100% { opacity: 0.35; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-3px); }
+}
+#root .luma-bubble.is-arriving { animation: two-bubble-in 220ms var(--two-ease) both; transform-origin: bottom left; }
+@keyframes two-bubble-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #root .luma-bubble.is-typing span,
+  #root .luma-bubble.is-arriving { animation: none; }
+}
+html[data-reduced-motion="true"] #root .luma-bubble.is-typing span,
+html[data-reduced-motion="true"] #root .luma-bubble.is-arriving { animation: none; }
+
+#root .luma-message-time {
+  color: var(--luma-text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tool calls inside a turn. */
+#root .luma-toolcall-head {
+  border-radius: 7px;
+  background: transparent;
+}
+#root .luma-toolcall-head:hover { background: var(--luma-surface-hover); }
+#root .luma-toolcall-verb { color: var(--luma-text-secondary); font-weight: 500; }
+#root .luma-toolcall-target {
+  font-family: var(--two-mono);
+  font-size: 11.5px;
+  color: var(--luma-text-muted);
+}
+#root .luma-toolcall-dot { background: var(--luma-text-muted); }
+#root .luma-toolcall[data-state="running"] .luma-toolcall-dot {
+  background: var(--luma-accent);
+  animation: two-pulse 1.4s var(--two-ease) infinite;
+}
+#root .luma-toolcall[data-state="failed"] .luma-toolcall-dot { background: var(--luma-danger); }
+
+@keyframes two-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--luma-accent) 55%, transparent); }
+  100% { box-shadow: 0 0 0 7px transparent; }
+}
+
+/* -------------------------------------------------------------- composer */
+
+#root .luma-composer-shell {
+  border-top: 0;
+  background: transparent;
+  padding: 6px 28px 22px;
+}
+#root .luma-composer-shell > .luma-composer,
+#root .luma-teammate-composer {
+  max-width: 760px;
+  margin-inline: auto;
+  border: 1px solid var(--luma-border-strong);
+  border-radius: 14px;
+  background: var(--luma-surface-raised);
+  box-shadow: var(--two-shadow);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+#root .luma-composer-shell > .luma-composer:focus-within,
+#root .luma-teammate-composer:focus-within {
+  border-color: var(--luma-accent-line);
+  box-shadow: var(--two-shadow), 0 0 0 3px var(--luma-accent-soft);
+}
+#root .luma-prompt-input,
+#root .luma-composer .luma-prompt-input,
+#root .luma-teammate-composer-row .luma-prompt-input {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--luma-text);
+  font-size: 14px;
+  line-height: 1.5;
+}
+#root .luma-prompt-input::placeholder { color: var(--luma-text-muted); }
+
+#root .luma-composer-actions > button,
+#root .luma-teammate-composer-row > button:not(.luma-teammate-send):not(.luma-teammate-stop),
+#root .luma-composer-quick-settings > button,
+#root .luma-model-inline {
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--luma-text-muted);
+  box-shadow: none;
+}
+#root .luma-composer-actions > button:hover,
+#root .luma-teammate-composer-row > button:not(.luma-teammate-send):not(.luma-teammate-stop):hover,
+#root .luma-composer-quick-settings > button:hover,
+#root .luma-model-inline:hover {
+  background: var(--luma-surface-hover);
+  color: var(--luma-text);
+}
+#root .luma-model-inline-label { font-family: var(--two-mono); font-size: 11.5px; }
+#root .luma-composer-shortcut,
+#root .luma-teammate-composer-shortcut { color: var(--luma-text-muted); font-size: 11px; }
+
+#root .luma-auto-mode {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--luma-border-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--luma-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+#root .luma-auto-mode:hover { color: var(--luma-text); border-color: var(--luma-text-muted); }
+
+/* Send: the one filled control, in the workspace light. */
+#root .luma-composer-actions > button[aria-label="Send"],
+#root .luma-composer-shell > .luma-composer > button[aria-label="Send"],
+#root .luma-teammate-composer-row .luma-teammate-send {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--luma-accent);
+  color: var(--luma-on-accent);
+  box-shadow: none;
+  opacity: 1;
+}
+#root .luma-composer-actions > button[aria-label="Send"]:hover:not(:disabled),
+#root .luma-teammate-composer-row .luma-teammate-send:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--luma-accent) 86%, var(--luma-text));
+}
+#root .luma-composer-actions > button[aria-label="Send"]:disabled,
+#root .luma-teammate-composer-row .luma-teammate-send:disabled {
+  background: var(--luma-surface-hover);
+  color: var(--luma-text-muted);
+}
+#root .luma-teammate-composer-row .luma-teammate-stop {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  border: 1px solid var(--luma-border-strong);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--luma-danger);
+}
+#root .luma-teammate-composer-row .luma-teammate-stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--luma-danger) 14%, transparent);
+}
+
+/* ------------------------------------------------------------- inspector */
+
+#root .luma-code-inspector,
+#root .luma-teammate-inspector {
+  border-left: 1px solid var(--luma-border);
+  background: var(--luma-bg);
+  box-shadow: none;
+}
+#root .luma-inspector-header,
+#root .luma-teammate-inspector-tabs {
+  min-height: 52px;
+  border-bottom: 1px solid var(--luma-border);
+  background: var(--luma-bg);
+}
+#root .luma-inspector-tabs button,
+#root .luma-teammate-inspector-tabs button {
+  position: relative;
+  height: 51px;
+  min-height: 0;
+  padding: 0 2px;
+  margin: 0 14px 0 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--luma-text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+#root .luma-inspector-tabs button:hover,
+#root .luma-teammate-inspector-tabs button:hover { color: var(--luma-text); background: transparent; }
+#root .luma-inspector-tabs button[data-active="true"],
+#root .luma-teammate-inspector-tabs button[data-active="true"] {
+  color: var(--luma-text);
+  background: transparent;
+}
+#root .luma-inspector-tabs button[data-active="true"]::after,
+#root .luma-teammate-inspector-tabs button[data-active="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--luma-accent);
+}
+#root .luma-inspector-more {
+  border: 0;
+  background: transparent;
+  color: var(--luma-text-muted);
+  font-size: 12.5px;
+}
+
+#root .luma-inbox-heading h3,
+#root .luma-notes-heading,
+#root .luma-notes-list-heading {
+  color: var(--luma-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+#root .luma-inbox-heading h3.is-attention { color: var(--luma-text); }
+#root .luma-inbox-heading h3.is-attention::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 8px;
+  border-radius: 50%;
+  vertical-align: 1px;
+  background: var(--two-amber, var(--luma-warning));
+}
+#root .luma-inbox-scope {
+  padding: 2px;
+  border: 1px solid var(--luma-border);
+  border-radius: 8px;
+  background: transparent;
+}
+#root .luma-inbox-scope button {
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--luma-text-muted);
+  font-size: 11.5px;
+}
+#root .luma-inbox-scope button[aria-pressed="true"],
+#root .luma-inbox-scope button[data-active="true"] {
+  background: var(--luma-surface-raised);
+  color: var(--luma-text);
+}
+#root .luma-inspector-empty {
+  color: var(--luma-text-muted);
+  font-size: 12.5px;
+}
+#root .luma-inspector-task {
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+}
+#root button.luma-inspector-task:hover { background: var(--luma-surface-hover); }
+#root .luma-inspector-task-title { color: var(--luma-text); font-weight: 500; font-size: 13px; }
+#root .luma-inspector-task-subtitle { color: var(--luma-text-muted); font-size: 11.5px; }
+
+#root .luma-inspector-summary { color: var(--luma-text); }
+#root .luma-inspector-summary code,
+#root .luma-inspector-summary .font-mono { font-family: var(--two-mono); font-size: 11px; color: var(--luma-text-muted); }
+
+/* --------------------------------------------------------------- buttons */
+
+#root .luma-btn-primary,
+html body .luma-btn-primary {
+  border: 0;
+  border-radius: var(--luma-control-radius);
+  background: var(--luma-accent);
+  color: var(--luma-on-accent);
+  font-weight: 600;
+  box-shadow: none;
+}
+#root .luma-btn-primary:hover:not(:disabled),
+html body .luma-btn-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--luma-accent) 86%, var(--luma-text));
+}
+#root .luma-btn-primary:disabled,
+html body .luma-btn-primary:disabled {
+  background: var(--luma-surface-hover);
+  color: var(--luma-text-muted);
+}
+#root .luma-btn-secondary,
+html body .luma-btn-secondary,
+#root .luma-inspector-action {
+  border: 1px solid var(--luma-border-strong);
+  border-radius: var(--luma-control-radius);
+  background: transparent;
+  color: var(--luma-text);
+  box-shadow: none;
+}
+#root .luma-btn-secondary:hover:not(:disabled),
+html body .luma-btn-secondary:hover:not(:disabled),
+#root .luma-inspector-action:hover:not(:disabled) {
+  background: var(--luma-surface-hover);
+}
+#root .luma-inspector-action:disabled { opacity: 0.5; }
+
+/* ------------------------------------------------------------ empty view */
+
+#root .luma-agent-empty h1,
+#root .luma-agent-empty h2 {
+  font-family: var(--two-display);
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.018em;
+  color: var(--luma-text);
+}
+#root .luma-agent-empty p { color: var(--luma-text-secondary); font-size: 14px; line-height: 1.55; }
+#root .luma-agent-prompts { border-top: 0; gap: 8px; }
+#root .luma-agent-prompts button {
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--luma-border-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--luma-text-secondary);
+  font-size: 12.5px;
+}
+#root .luma-agent-prompts button:hover {
+  border-color: var(--luma-accent-line);
+  background: var(--luma-accent-soft);
+  color: var(--luma-text);
+}
+
+/* ------------------------------------------------------ settings, forms */
+
+#root .luma-modal-content[role="dialog"] {
+  border: 0;
+  border-radius: 14px;
+  background: var(--luma-surface-raised);
+  box-shadow: var(--two-shadow-pop);
+}
+#root .luma-modal-content[role="dialog"] > div:nth-child(2) {
+  width: 168px;
+  padding: 14px 10px;
+  border-right: 1px solid var(--luma-border);
+  background: var(--luma-bg);
+}
+#root .luma-modal-content #settings-title {
+  color: var(--luma-text);
+  font-family: var(--two-display);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+#root .luma-modal-content button[aria-current] ,
+#root .luma-modal-content > div:nth-child(2) button {
+  position: relative;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
+}
+#root .luma-modal-content > div:nth-child(2) button[aria-current="page"] {
+  background: var(--luma-surface-raised);
+  color: var(--luma-text);
+  box-shadow: 0 0 0 1px var(--luma-border);
+}
+#root .luma-modal-content > div:nth-child(2) button[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 9px;
+  bottom: 9px;
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--luma-accent);
+}
+#root .luma-modal-content .rounded-md.border {
+  border-radius: 10px;
+  border-color: var(--luma-border);
+}
+#root .luma-settings-close {
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--luma-text-muted);
+}
+#root .luma-settings-close:hover { background: var(--luma-surface-hover); color: var(--luma-text); }
+
+#root .luma-input,
+html body .luma-input {
+  border: 1px solid var(--luma-border-strong);
+  border-radius: var(--luma-control-radius);
+  background: var(--luma-bg);
+  color: var(--luma-text);
+  box-shadow: none;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+#root .luma-input:hover,
+html body .luma-input:hover { border-color: color-mix(in srgb, var(--luma-text) 24%, transparent); }
+#root .luma-input:focus,
+html body .luma-input:focus {
+  outline: none;
+  border-color: var(--luma-accent-line);
+  box-shadow: 0 0 0 3px var(--luma-accent-soft);
+}
+#root .luma-input::placeholder { color: var(--luma-text-muted); }
+
+/* ---------------------------------------------------- portalled surfaces */
+
+html body .luma-modelmenu,
+html body .luma-profile-menu,
+html body .luma-command-palette,
+html body .luma-modal-content,
+html body .luma-newmate {
+  border: 0;
+  border-radius: 12px;
+  background: var(--luma-surface-raised);
+  box-shadow: var(--two-shadow-pop);
+}
+
+/* --------------------------------------------------------- reduced motion */
+
+html[data-reduced-motion="true"] #root .luma-toolcall-dot,
+html[data-reduced-motion="true"] #root button { animation: none; transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  #root .luma-toolcall-dot { animation: none; }
+  #root button:not(:disabled):active { transform: none; }
+}
+
+/* ------------------------------------------------ sidebar alignment grid */
+/* One gutter (14px, the switcher's edge) and one row inset (8px), so every
+   icon, avatar, heading and label starts on the same line at 22px. */
+#root .luma-sidebar :is(.luma-new-chat, .luma-sidebar-projects, .luma-sidebar-history-list) {
+  padding-left: 14px !important;
+  padding-right: 14px !important;
+}
+/* The Teammates list sits in an 8px wrapper, so it adds only 6px. */
+#root .luma-sidebar .luma-teammate-sidebar-transition {
+  padding-left: 6px !important;
+  padding-right: 6px !important;
+}
+#root .luma-sidebar .luma-teammate-sidebar-transition > div:not(.luma-teammate-sidebar-heading),
+#root .luma-sidebar :is(.luma-group-list, .luma-sidebar-projects > section, .luma-sidebar-history-list > section) {
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
+#root .luma-sidebar .luma-sidebar-footer {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 14px !important;
+  margin-right: 14px !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
+#root .luma-sidebar .luma-sidebar-footer .luma-profile-menu-anchor { flex: 1 1 auto; min-width: 0; }
+#root .luma-sidebar :is(.luma-sidebar-search, .luma-new-chat > button, .luma-teammate-sidebar-actions > button, .luma-teammate-add-button, .luma-teammate-nav-item, .luma-chat-row, .luma-sidebar-account, .luma-sidebar-projects button[aria-pressed]) {
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  padding-left: 8px !important;
+  padding-right: 8px !important;
+  justify-content: flex-start;
+}
+#root .luma-sidebar .luma-chat-row-select { padding-left: 0 !important; }
+#root .luma-sidebar :is(.luma-kicker, .luma-teammate-sidebar-heading) {
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  padding-left: 8px !important;
+  padding-right: 8px !important;
+}
+#root .luma-sidebar :is(.luma-sidebar-search, .luma-new-chat > button, .luma-teammate-sidebar-actions > button, .luma-teammate-add-button) > svg:first-child {
+  flex: 0 0 auto;
+  margin-left: 0;
+}
+/* Leading marks sit centred in the 32px avatar column, so labels share one
+   line (22 + 32 + 10 = 64px) with the teammates' names. */
+#root .luma-sidebar[data-mode="teammates"] .luma-teammate-sidebar-actions > button > svg:first-child { margin: 0 8px 0 7px; }
+#root .luma-sidebar[data-mode="teammates"] .luma-teammate-sidebar-actions > button { column-gap: 10px; }
+#root .luma-sidebar[data-mode="teammates"] .luma-teammate-add-button > :first-child { margin: 0 3.5px; }
+#root .luma-sidebar[data-mode="teammates"] .luma-teammate-add-button { column-gap: 10px; }
+#root .luma-sidebar .luma-sidebar-account { column-gap: 10px; }
+#root .luma-sidebar[data-mode="teammates"] .luma-sidebar-account-avatar { margin: 0 2px 0 1px; }
+/* Code sidebar: section header rows and the folder tree on the same grid. */
+#root .luma-sidebar :is(.luma-sidebar-projects, .luma-sidebar-history-list) section > div:has(> .luma-kicker) {
+  padding-left: 0 !important;
+  padding-right: 8px !important;
+}
+#root .luma-sidebar .luma-sidebar-projects section > button.h-7:not([aria-pressed]) {
+  padding-left: 8px !important;
+  margin-left: 0 !important;
+}
+
+/* Step groups sit on the ground, not on a strip. */
+#root .luma-tool-group,
+#root .luma-tool-group[open],
+#root .luma-tool-group-content {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+#root .luma-toolcall.is-friendly .luma-toolcall-verb { font-family: var(--two-ui); font-weight: 450; }

@@ -248,8 +248,44 @@ check_disk_space() { # directory, which may not exist yet
   fi
 }
 
+# Runs a command as root, through sudo when needed. Fails without either.
+as_root() {
+  if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+    "$@"
+  elif command -v sudo >/dev/null 2>&1; then
+    sudo "$@"
+  else
+    return 1
+  fi
+}
+
+# Whether the Tauri desktop app cannot find WebKitGTK 4.1.
+webkitgtk_missing() { # app-directory
+  { ldd "$1/Luma" 2>/dev/null || true; } | grep -qE 'lib(webkit2gtk|javascriptcoregtk)-4\.1\.so[^ ]* => not found'
+}
+
+# The Tauri desktop app draws its window with WebKitGTK 4.1. Install it when
+# the package manager can; otherwise say what is needed. Never fails.
+ensure_webkitgtk() { # app-directory
+  command -v ldd >/dev/null 2>&1 || return 0
+  webkitgtk_missing "$1" || return 0
+  log "Installing WebKitGTK 4.1 for Luma Desktop"
+  if command -v apt-get >/dev/null 2>&1; then
+    { as_root apt-get update && as_root apt-get install -y libwebkit2gtk-4.1-0; } || true
+  elif command -v dnf >/dev/null 2>&1; then
+    as_root dnf install -y webkit2gtk4.1 || true
+  elif command -v pacman >/dev/null 2>&1; then
+    as_root pacman -S --needed --noconfirm webkit2gtk-4.1 || true
+  fi
+  if webkitgtk_missing "$1"; then
+    printf '%s\n' 'Warning: Luma Desktop needs WebKitGTK 4.1, which could not be installed.' \
+      'Install it with your package manager (Debian and Ubuntu: libwebkit2gtk-4.1-0; Fedora: webkit2gtk4.1;' \
+      'Arch: webkit2gtk-4.1), then open Luma Desktop again. The Luma command works without it.' >&2
+  fi
+}
+
 # Warns about problems that would stop the desktop app from opening.
-check_linux_desktop() { # app-directory
+check_linux_desktop() { # app-directory electron|tauri
   local missing userns="${LUMA_APPARMOR_USERNS_FILE:-/proc/sys/kernel/apparmor_restrict_unprivileged_userns}"
   if command -v ldd >/dev/null 2>&1; then
     missing="$({ ldd "$1/Luma" 2>/dev/null || true; } | awk '/not found/ { print $1 }' | tr '\n' ' ')"
@@ -257,7 +293,8 @@ check_linux_desktop() { # app-directory
       printf 'Warning: Luma Desktop is missing system libraries: %s\nInstall them with your package manager.\n' "$missing" >&2
     fi
   fi
-  if [[ -r "$userns" && "$(cat "$userns")" == 1 ]]; then
+  # Only Electron's Chromium sandbox is stopped by this AppArmor setting.
+  if [[ "$2" == electron && -r "$userns" && "$(cat "$userns")" == 1 ]]; then
     printf '%s\n' 'Warning: this system uses AppArmor to restrict the sandbox that Luma Desktop needs.' \
       'If Luma does not open from the launcher, run luma-desktop in a terminal to see why.' >&2
   fi
@@ -439,7 +476,13 @@ else
 fi
 
 if [[ "$(uname -s)" == "Linux" ]]; then
-  check_linux_desktop "${TMP_DIR}/luma/desktop"
+  # Releases before the Tauri app shipped Electron, which needs neither.
+  if grep -qF '"tauri-desktop"' "${TMP_DIR}/luma/bundle.json"; then
+    ensure_webkitgtk "${TMP_DIR}/luma/desktop"
+    check_linux_desktop "${TMP_DIR}/luma/desktop" tauri
+  else
+    check_linux_desktop "${TMP_DIR}/luma/desktop" electron
+  fi
 fi
 
 runtime="$TMP_DIR/runtime"

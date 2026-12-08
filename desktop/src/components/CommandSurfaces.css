@@ -407,3 +407,22 @@
 @media (prefers-reduced-motion: reduce) {
   .luma-command-surfaces-spinner { animation: none; }
 }
+
+/* Confirmation and alert dialogs (DialogHost). */
+.luma-command-surfaces.luma-dialog-host {
+  z-index: 1000;
+}
+
+.luma-command-surfaces .luma-dialog-message {
+  margin: 0;
+  color: var(--luma-text);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.luma-command-surfaces .luma-dialog-accept.danger {
+  border-color: color-mix(in srgb, var(--luma-danger, #e5484d) 55%, transparent);
+  color: var(--luma-danger, #e5484d);
+}

@@ -14,23 +14,29 @@ import type {
   ServerEvent,
   TaskRecord,
 } from "./protocol";
-import { Markdown } from "./components/Markdown";
-import { QuestionPrompt, useQuestionChoices } from "./components/QuestionPrompt";
-import { theme, themeLabel } from "./theme";
-import { useMotionFrame } from "./hooks/useMotionFrame";
+import { useQuestionChoices } from "./components/QuestionPrompt";
+import { ExitPrompt } from "./components/ExitPrompt";
+import { DeletePrompt, TeammateList } from "./components/teammates/TeammateList";
+import type { ListAction } from "./components/teammates/TeammateList";
+import { TeammateSettings, settingRows } from "./components/teammates/TeammateSettings";
+import { TeammateChat } from "./components/teammates/TeammateChat";
+import { taskStatusAfter } from "./components/teammates/model";
+import type { ChatLine, SettingId } from "./components/teammates/model";
+import { ActionRow } from "./components/ui/ActionRow";
+import { PlaceFooter } from "./components/ui/Footer";
+import { KeyHints } from "./components/ui/KeyHints";
+import { clampIndex, moveIndex } from "./components/ui/choices";
+import { PAD, safeText } from "./components/ui/layout";
+import { finishTool, startedTool } from "./transcript";
+import type { Message } from "./state";
+import { theme } from "./theme";
 import { useTerminalMouse } from "./hooks/useTerminalMouse";
 import { useTerminalFullscreen } from "./hooks/useTerminalFullscreen";
-import { useTerminalTheme } from "./hooks/useTerminalTheme";
 import { isTerminalControlInput } from "./hooks/isTerminalControlInput";
 
 type RequestEvent = Extract<ServerEvent, { data: { request_id: string } }>;
 type View = "list" | "settings" | "chat";
 type SettingField = "personality" | "workspace" | "skills" | "mascot";
-type ChatLine = {
-  id: string;
-  role: "user" | "assistant" | "status" | "tool";
-  content: string;
-};
 type PendingQuestion = {
   taskId: string;
   questionId: string;
@@ -38,14 +44,17 @@ type PendingQuestion = {
   choices: string[];
 };
 
-function TaskActivity({ taskId }: { taskId: string }) {
-  const frame = useMotionFrame(true);
-  const spinner = ["◐", "◓", "◑", "◒"][Math.floor(frame / 6) % 4];
-  return (
-    <Text color={theme.brand}>
-      {spinner} Task running · {taskId.slice(0, 8)} · Ctrl+C cancels this task.
-    </Text>
-  );
+/** A finished call updates the chat line that started it. */
+function finishLine(
+  lines: ChatLine[],
+  result: { name: string; duration_ms?: number; failed?: boolean },
+): ChatLine[] {
+  const done = finishTool(lines as unknown as Message[], {
+    name: result.name,
+    duration_ms: result.duration_ms ?? 0,
+    failed: result.failed ?? false,
+  });
+  return done as unknown as ChatLine[];
 }
 
 function request<T extends RequestEvent["type"]>(
@@ -125,6 +134,9 @@ export function TeammatesManager({
   const [chatInput, setChatInput] = useState("");
   const [chatCursor, setChatCursor] = useState(0);
   const [chatOffset, setChatOffset] = useState(0);
+  const [taskStatus, setTaskStatus] = useState<string | null>(null);
+  const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
+  const [settingIndex, setSettingIndex] = useState(0);
   const [fullScreen, setFullScreen] = useState(false);
   const [chatLines, setChatLines] = useState<ChatLine[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -136,30 +148,10 @@ export function TeammatesManager({
     pendingQuestion?.choices ?? [],
     chatInput,
   );
-  const questionChoiceElements = useRef<Array<DOMElement | null>>([]);
   const sequence = useRef(0);
   const polling = useRef(false);
   const rootElement = useRef<DOMElement>(null);
-  const agentRowElements = useRef<Array<DOMElement | null>>([]);
-  const chatAction = useRef<DOMElement>(null);
-  const settingsAction = useRef<DOMElement>(null);
-  const pauseAction = useRef<DOMElement>(null);
-  const createAction = useRef<DOMElement>(null);
-  const deleteAction = useRef<DOMElement>(null);
-  const settingActions = useRef<Array<{ field: SettingField; element: DOMElement | null }>>([]);
-  const globalContextAction = useRef<DOMElement>(null);
-  const networkAction = useRef<DOMElement>(null);
   const chatInputAction = useRef<DOMElement>(null);
-  const chatSendAction = useRef<DOMElement>(null);
-  const createSubmitAction = useRef<DOMElement>(null);
-  const createCancelAction = useRef<DOMElement>(null);
-  const deleteConfirmAction = useRef<DOMElement>(null);
-  const deleteCancelAction = useRef<DOMElement>(null);
-  const editSaveAction = useRef<DOMElement>(null);
-  const editCancelAction = useRef<DOMElement>(null);
-  const backAction = useRef<DOMElement>(null);
-  const exitConfirmAction = useRef<DOMElement>(null);
-  const exitCancelAction = useRef<DOMElement>(null);
   const chatWindowSize = Math.max(5, (stdout.rows || 24) - 12);
   const chatEnd =
     chatOffset > 0
@@ -169,22 +161,13 @@ export function TeammatesManager({
     Math.max(0, chatEnd - chatWindowSize),
     chatEnd,
   );
-  const wideLayout = (stdout.columns || 80) >= 92;
-  const selectedTheme = useTerminalTheme(!busy && !editing && !confirmDelete);
   useTerminalFullscreen(fullScreen);
+  /** An exit prompt is up, so nothing else takes keys or clicks. */
+  const blocked = confirmExit || (embedded && exitConfirmation);
 
   useTerminalMouse(rootElement, (event, contains) => {
-    if (embedded && exitConfirmation) return;
-    if (confirmExit && event.action === "press" && event.button === 0) {
-      if (contains(exitConfirmAction.current)) exit();
-      else if (contains(exitCancelAction.current)) setConfirmExit(false);
-      return;
-    }
-    if (
-      event.action === "wheel" &&
-      view === "chat" &&
-      contains(rootElement.current)
-    ) {
+    if (blocked || view !== "chat" || !contains(rootElement.current)) return;
+    if (event.action === "wheel") {
       setChatOffset((offset) =>
         Math.max(
           0,
@@ -194,78 +177,12 @@ export function TeammatesManager({
           ),
         ),
       );
-      return;
-    }
-    if (
-      event.action === "wheel" &&
-      view === "list" &&
-      contains(rootElement.current)
-    ) {
-      setSelected((index) =>
-        Math.max(
-          0,
-          Math.min(
-            agents.length - 1,
-            index + (event.wheelDirection === "down" ? 1 : -1) * 3,
-          ),
-        ),
-      );
-      return;
-    }
-    if (event.action !== "press" || event.button !== 0 || busy) return;
-    if (creating) {
-      if (contains(createSubmitAction.current)) void createTeammate();
-      else if (contains(createCancelAction.current)) { setCreating(false); setNewName(""); }
-    } else if (confirmDelete) {
-      if (contains(deleteConfirmAction.current)) void deleteSelected();
-      else if (contains(deleteCancelAction.current)) setConfirmDelete(false);
-    } else if (editing) {
-      if (contains(editSaveAction.current)) void saveSetting();
-      else if (contains(editCancelAction.current)) { setEditing(null); setEditValue(""); }
-    } else if (view === "list") {
-      const row = agentRowElements.current.findIndex((element) =>
-        contains(element),
-      );
-      if (row >= 0) setSelected(row);
-      else if (contains(chatAction.current) && selectedAgent) {
-        setChatLines([]);
-        setView("chat");
-      } else if (contains(settingsAction.current) && selectedAgent)
-        setView("settings");
-      else if (contains(pauseAction.current) && selectedAgent)
-        void toggleSelectedStatus();
-      else if (contains(createAction.current)) {
-        setCreating(true);
-        setNewName("");
-      } else if (contains(deleteAction.current) && selectedAgent && selectedAgent.id !== "agent_global")
-        setConfirmDelete(true);
-    } else if (view === "settings" && selectedAgent) {
-      const setting = settingActions.current.find(({ element }) => contains(element));
-      if (setting) {
-        setEditing(setting.field);
-        setEditValue(
-          setting.field === "personality"
-            ? selectedAgent.configuration.system_prompt
-            : setting.field === "workspace"
-              ? (selectedAgent.configuration.workspace ?? "")
-              : setting.field === "skills"
-                ? selectedAgent.configuration.skills.join(", ")
-                : selectedAgent.configuration.mascot,
-        );
-      } else if (contains(globalContextAction.current)) void toggleGlobalContext();
-      else if (contains(networkAction.current)) void toggleNetworkAccess();
-    } else if (view === "chat") {
-      const answer = pendingQuestion?.choices[
-        questionChoiceElements.current.findIndex((element) => contains(element))
-      ];
-      if (answer) void sendChat(answer);
-      else if (contains(chatInputAction.current)) setChatCursor(chatInput.length);
-      else if (contains(chatSendAction.current)) void sendChat();
-    }
-    if (contains(backAction.current)) {
-      if (view === "list") leave();
-      else { setView("list"); setEditing(null); }
-    }
+    } else if (
+      event.action === "press" &&
+      event.button === 0 &&
+      contains(chatInputAction.current)
+    )
+      setChatCursor(chatInput.length);
   });
 
   const selectedAgent = agents[selected];
@@ -658,6 +575,7 @@ export function TeammatesManager({
         requestId,
       );
       setActiveTaskId(response.data.task.id);
+      setTaskStatus("running");
       setChatInput("");
       setChatCursor(0);
     } catch (reason) {
@@ -718,6 +636,7 @@ export function TeammatesManager({
     setChatInput("");
     setChatCursor(0);
     setActiveTaskId(null);
+    setTaskStatus(null);
     setPendingQuestion(null);
     setError("");
 
@@ -811,6 +730,8 @@ export function TeammatesManager({
               id: event.event_id,
               role: "tool",
               content: `${tool.name}: ${tool.input ?? ""}`,
+              // When it started is unknown, so no seconds are counted.
+              tool: { ...startedTool(tool.name, tool.input ?? "", 0), startedAt: null },
             });
           } else if (
             payload.type === "ToolFinished" &&
@@ -823,19 +744,7 @@ export function TeammatesManager({
               duration_ms?: number;
               failed?: boolean;
             };
-            for (let index = restored.length - 1; index >= 0; index -= 1) {
-              const line = restored[index];
-              if (
-                line?.role === "tool" &&
-                line.content.startsWith(`${tool.name}:`)
-              ) {
-                restored[index] = {
-                  ...line,
-                  content: `${line.content}  ·  ${tool.duration_ms ?? 0} ms${tool.failed ? " · failed" : " · done"}`,
-                };
-                break;
-              }
-            }
+            restored.splice(0, restored.length, ...finishLine(restored, tool));
           } else if (
             (payload.type === "SystemMessage" || payload.type === "Error") &&
             typeof payload.data === "string"
@@ -878,6 +787,10 @@ export function TeammatesManager({
             }
           }
         }
+        // A call a finished task never closed is not still running.
+        if (!["queued", "running", "waiting_for_approval", "waiting_for_input"].includes(task.status))
+          for (const line of restored)
+            if (line.tool?.running) line.tool = { ...line.tool, running: false };
         if (task.error && !["completed", "cancelled"].includes(task.status)) {
           restored.push({
             id: `${task.id}-error`,
@@ -898,6 +811,7 @@ export function TeammatesManager({
           ].includes(task.status),
         );
       setActiveTaskId(activeTask?.id ?? null);
+      setTaskStatus(activeTask?.status ?? null);
       if (!activeTask || activeTask.status !== "waiting_for_input")
         setPendingQuestion(null);
     })()
@@ -944,6 +858,7 @@ export function TeammatesManager({
               type?: string;
               data?: unknown;
             };
+            setTaskStatus((status) => taskStatusAfter(status, agentEvent));
             if (
               agentEvent.type === "TextDelta" &&
               typeof agentEvent.data === "string"
@@ -980,6 +895,7 @@ export function TeammatesManager({
                   id: randomUUID(),
                   role: "tool",
                   content: `${tool.name}: ${tool.input ?? ""}`,
+                  tool: startedTool(tool.name, tool.input ?? "", Date.now()),
                 },
               ]);
             } else if (
@@ -993,27 +909,7 @@ export function TeammatesManager({
                 duration_ms?: number;
                 failed?: boolean;
               };
-              setChatLines((lines) => {
-                const next = [...lines];
-                let index = -1;
-                for (let cursor = next.length - 1; cursor >= 0; cursor -= 1) {
-                  const candidate = next[cursor];
-                  if (
-                    candidate?.role === "tool" &&
-                    candidate.content.startsWith(`${tool.name}:`)
-                  ) {
-                    index = cursor;
-                    break;
-                  }
-                }
-                const target = index >= 0 ? next[index] : undefined;
-                if (target)
-                  next[index] = {
-                    ...target,
-                    content: `${target.content}  ·  ${tool.duration_ms ?? 0} ms${tool.failed ? " · failed" : " · done"}`,
-                  };
-                return next;
-              });
+              setChatLines((lines) => finishLine(lines, tool));
             } else if (
               agentEvent.type === "SystemMessage" &&
               typeof agentEvent.data === "string"
@@ -1114,18 +1010,63 @@ export function TeammatesManager({
     };
   }, [activeTaskId, client, selectedAgent]);
 
+  const toggleRun = (id: string) =>
+    setExpandedRuns((current) => ({ ...current, [id]: !current[id] }));
+
+  function startCreating() {
+    setCreating(true);
+    setNewName("");
+  }
+
+  function listAction(action: ListAction) {
+    if (!selectedAgent) return;
+    if (action === "chat") {
+      setChatLines([]);
+      setView("chat");
+    } else if (action === "settings") {
+      setSettingIndex(0);
+      setView("settings");
+    } else if (action === "pause") void toggleSelectedStatus();
+    else if (selectedAgent.id !== "agent_global") setConfirmDelete(true);
+  }
+
+  function chooseSetting(id: SettingId) {
+    const agent = selectedAgent;
+    if (!agent || busy) return;
+    setSettingIndex(settingRows(agent).findIndex((row) => row.id === id));
+    if (id === "global") void toggleGlobalContext();
+    else if (id === "network") void toggleNetworkAccess();
+    else {
+      setEditing(id);
+      setEditValue(
+        id === "personality"
+          ? agent.configuration.system_prompt
+          : id === "workspace"
+            ? (agent.configuration.workspace ?? "")
+            : id === "skills"
+              ? agent.configuration.skills.join(", ")
+              : agent.configuration.mascot,
+      );
+    }
+  }
+
+  const goBack = () => {
+    // Backing out of a step comes before leaving the screen.
+    if (creating) {
+      setCreating(false);
+      setNewName("");
+    } else if (confirmDelete) setConfirmDelete(false);
+    else if (view === "list") leave();
+    else {
+      setView("list");
+      setEditing(null);
+    }
+  };
+
   useInput((input, key) => {
     if (isTerminalControlInput(input)) return;
-    if (embedded && exitConfirmation) return;
-    if (confirmExit) {
-      if (input.toLowerCase() === "y" || key.return) exit();
-      else if (
-        input.toLowerCase() === "n" ||
-        key.escape ||
-        ((key.ctrl || key.meta) && input.toLowerCase() === "c")
-      ) setConfirmExit(false);
-      return;
-    }
+    // The exit prompt reads its own keys.
+    if (blocked) return;
     if ((key.ctrl || key.meta) && input.toLowerCase() === "f") {
       setFullScreen((current) => !current);
       return;
@@ -1170,12 +1111,8 @@ export function TeammatesManager({
         setNewName((value) => value + input);
       return;
     }
-    if (confirmDelete) {
-      if (input.toLowerCase() === "y") void deleteSelected();
-      else if (input.toLowerCase() === "n" || key.escape)
-        setConfirmDelete(false);
-      return;
-    }
+    // So does the delete prompt.
+    if (confirmDelete) return;
     if (editing) {
       if (key.escape) {
         if (editValue.length > 0) setEditValue("");
@@ -1188,6 +1125,13 @@ export function TeammatesManager({
       return;
     }
     if (view === "chat") {
+      if ((key.ctrl || key.meta) && input.toLowerCase() === "o") {
+        let start = chatLines.findLastIndex((line) => line.role === "tool");
+        while (chatLines[start - 1]?.role === "tool") start -= 1;
+        const first = chatLines[start];
+        if (first) toggleRun(first.id);
+        return;
+      }
       if (
         (key.ctrl || key.meta) &&
         input.toLowerCase() === "c" &&
@@ -1268,477 +1212,166 @@ export function TeammatesManager({
         setView("list");
         return;
       }
-      if (!selectedAgent) return;
-      const fields: Record<string, SettingField> = {
-        "1": "personality",
-        "2": "workspace",
-        "3": "skills",
-        "4": "mascot",
-      };
-      const field = fields[input];
-      if (field) {
-        setEditing(field);
-        setEditValue(
-          field === "personality"
-            ? selectedAgent.configuration.system_prompt
-            : field === "workspace"
-              ? (selectedAgent.configuration.workspace ?? "")
-              : field === "skills"
-                ? selectedAgent.configuration.skills.join(", ")
-                : selectedAgent.configuration.mascot,
-        );
-      } else if (input.toLowerCase() === "g") void toggleGlobalContext();
-      else if (input === "5") void toggleNetworkAccess();
+      const row = selectedAgent
+        ? settingRows(selectedAgent).find((item) => item.key === input.toLowerCase())
+        : undefined;
+      if (row) chooseSetting(row.id);
       return;
     }
     if (input === "q" || key.escape) {
       leave();
       return;
     }
-    if (key.upArrow) setSelected((index) => Math.max(0, index - 1));
-    else if (key.downArrow)
-      setSelected((index) => Math.min(agents.length - 1, index + 1));
-    else if (input.toLowerCase() === "n") {
-      setCreating(true);
-      setNewName("");
-    } else if (input.toLowerCase() === "p" && selectedAgent)
-      void toggleSelectedStatus();
-    else if (
-      input.toLowerCase() === "d" &&
-      selectedAgent &&
-      selectedAgent.id !== "agent_global"
-    )
-      setConfirmDelete(true);
-    else if (input.toLowerCase() === "r")
+    const letter = input.toLowerCase();
+    // Arrows and Enter belong to the list.
+    if (letter === "n") startCreating();
+    else if (letter === "r")
       void refresh().catch((reason) => setError(userError(reason)));
-    else if (input.toLowerCase() === "e" && selectedAgent) setView("settings");
-    else if (input.toLowerCase() === "c" && selectedAgent) {
-      setChatLines([]);
-      setView("chat");
-    }
+    else if (letter === "c") listAction("chat");
+    else if (letter === "e") listAction("settings");
+    else if (letter === "p") listAction("pause");
+    else if (letter === "d") listAction("delete");
   });
+
+  const exitPrompt =
+    confirmExit && !embedded ? (
+      <ExitPrompt title="Exit Teammates?" onExit={exit} onStay={() => setConfirmExit(false)} />
+    ) : null;
 
   if (!connected) {
     return (
-      <Box ref={rootElement} flexDirection="column" paddingX={2} paddingY={1}>
-        {!embedded ? (
-          <Box flexDirection="row" columnGap={1}>
-            <Text color={theme.text} bold>
-              LUMA
-            </Text>
-            <Text color={theme.chrome}>/</Text>
-            <Text color={theme.secondary}>Teammates</Text>
-          </Box>
-        ) : null}
+      <Box ref={rootElement} flexDirection="column" paddingX={PAD} paddingY={1}>
         {error ? (
-          <>
-            <Text color={theme.error}>Couldn't connect to Luma Core</Text>
-            <Text color={theme.muted}>{error}</Text>
-            <Text color={theme.chrome}>
-              Check the core installation and launch Teammates again.
-            </Text>
-          </>
+          <Text color={theme.rem}>
+            Couldn't connect to Luma Core: {safeText(error).replace(/\s+/g, " ")} Check that
+            luma-core is installed, then run luma teammates again. Ctrl+C exits.
+          </Text>
         ) : (
-          <Text color={theme.muted}>Connecting...</Text>
+          <Text color={theme.dim}>Connecting to Luma…</Text>
         )}
-        {confirmExit && !embedded ? (
-          <Box marginTop={1} flexDirection="row" gap={2}>
-            <Text color={theme.warning}>Exit Teammates?</Text>
-            <Box ref={exitConfirmAction}><Text color={theme.success}>[ Yes ]</Text></Box>
-            <Box ref={exitCancelAction}><Text color={theme.muted}>[ Cancel ]</Text></Box>
-          </Box>
-        ) : null}
+        {exitPrompt}
       </Box>
     );
   }
+
+  const listActive = !busy && !blocked;
+  const backLabel =
+    view !== "list" ? "esc back to Teammates" : embedded ? "esc back to Luma" : "esc exit";
 
   return (
     <Box
       ref={rootElement}
       flexDirection="column"
       width="100%"
-      paddingX={fullScreen ? 2 : 1}
+      paddingX={embedded ? 0 : PAD}
+      paddingTop={1}
       height={
         fullScreen && stdout.isTTY ? Math.max(1, stdout.rows - 1) : undefined
       }
     >
-      {!embedded ? (
-        <Box marginBottom={1} flexDirection="row" flexWrap="wrap" columnGap={1}>
-          <Text bold color={theme.brand}>
-            Luma
+      {exitPrompt ? null : creating ? (
+        <Box flexDirection="column">
+          <Text color={theme.dim}>Name the new teammate</Text>
+          <Text color={theme.hi}>
+            {newName}
+            <Text color={theme.acc}>█</Text>
           </Text>
-          <Text color={theme.chrome}>·</Text>
-          <Text color={theme.text}>Teammates</Text>
-          {view !== "list" ? (
-            <>
-              <Text color={theme.chrome}>·</Text>
-              <Box ref={backAction}><Text color={theme.muted}>[ ← {view} ]</Text></Box>
-            </>
-          ) : null}
-          <Text color={theme.chrome}>·</Text>
-          <Text color={connected ? theme.muted : theme.warning}>
-            {connected ? "connected" : "connecting"}
-          </Text>
-          {fullScreen ? <Text color={theme.brand}>· fullscreen</Text> : null}
-        </Box>
-      ) : null}
-
-      {view === "list" ? (
-        <Box
-          marginTop={1}
-          flexDirection={wideLayout ? "row" : "column"}
-          flexGrow={fullScreen ? 1 : 0}
-          minHeight={0}
-        >
-          <Box
-            width={wideLayout ? "34%" : "100%"}
-            paddingRight={wideLayout ? 2 : 0}
-            flexDirection="column"
-          >
-            <Box flexDirection="row" gap={2}>
-              <Text color={theme.chrome}>{agents.length} teammates</Text>
-              <Box ref={createAction}><Text color={theme.brand}>[ + New teammate ]</Text></Box>
-            </Box>
-            {agents.length === 0 ? (
-              <Text color={theme.muted}>
-                No teammates yet. Create one with `luma teammates create
-                &lt;name&gt;`.
-              </Text>
-            ) : (
-              agents.map((item, index) => (
-                <Box
-                  key={item.id}
-                  ref={(element) => {
-                    agentRowElements.current[index] = element;
-                  }}
-                  flexDirection="column"
-                  marginTop={1}
-                >
-                  <Text color={index === selected ? theme.text : theme.muted}>
-                    <Text
-                      color={index === selected ? theme.brand : theme.chrome}
-                    >
-                      {index === selected ? "› " : "  "}
-                    </Text>
-                    {item.name}
-                    <Text color={theme.chrome}>
-                      {" "}
-                      {item.status === "idle" ? "" : `· ${item.status}`}
-                    </Text>
-                  </Text>
-                </Box>
-              ))
-            )}
-          </Box>
-          {selectedAgent ? (
-            <Box
-              flexGrow={1}
-              flexDirection="column"
-              borderLeft={wideLayout}
-              borderColor={theme.border}
-              paddingLeft={wideLayout ? 2 : 0}
-              marginTop={wideLayout ? 0 : 2}
-            >
-              <Text bold color={theme.text}>
-                {selectedAgent.name}
-              </Text>
-              <Text color={theme.muted}>
-                {selectedAgent.kind} · {selectedAgent.status}
-              </Text>
-              <Text color={theme.secondary}>
-                {selectedAgent.description || "No description"}
-              </Text>
-              <Box
-                marginTop={1}
-                flexDirection="row"
-                flexWrap="wrap"
-                columnGap={1}
-              >
-                <Text color={theme.chrome}>Skills</Text>
-                <Text color={theme.secondary}>
-                  {selectedAgent.configuration.skills.length
-                    ? selectedAgent.configuration.skills.join(", ")
-                    : "none"}
-                </Text>
-              </Box>
-              <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
-                <Text color={theme.chrome}>Workspace</Text>
-                <Text color={theme.secondary}>
-                  {selectedAgent.configuration.workspace || "default"}
-                </Text>
-              </Box>
-              <Box flexDirection="row" gap={2} marginTop={1}>
-                <Box ref={chatAction}>
-                  <Text color={theme.brand}>C chat</Text>
-                </Box>
-                <Box ref={settingsAction}>
-                  <Text color={theme.brand}>E settings</Text>
-                </Box>
-                <Box ref={pauseAction}>
-                <Text color={theme.brand}>
-                  P {selectedAgent.status === "paused" ? "resume" : "pause"}
-                </Text>
-                </Box>
-                {selectedAgent.id !== "agent_global" ? <Box ref={deleteAction}><Text color={theme.warning}>× delete</Text></Box> : null}
-              </Box>
-            </Box>
-          ) : null}
-          {confirmDelete && selectedAgent ? (
-            <Box marginTop={1}>
-              <Text color={theme.warning}>
-                Delete {selectedAgent.name} and its dependent data? (y/N)
-              </Text>
-              <Box flexDirection="row" gap={2}>
-                <Box ref={deleteConfirmAction}><Text color={theme.error}>[ Delete ]</Text></Box>
-                <Box ref={deleteCancelAction}><Text color={theme.muted}>[ Cancel ]</Text></Box>
-              </Box>
-            </Box>
-          ) : null}
-        </Box>
-      ) : null}
-      {creating ? (
-        <Box
-          marginTop={1}
-          borderStyle="single"
-          borderColor={theme.brand}
-          paddingX={1}
-        >
-          <Text color={theme.brand}>
-            New teammate name · Enter create · Esc cancel
-          </Text>
-          <Text>{newName}▏</Text>
-          <Box flexDirection="row" gap={2}>
-            <Box ref={createSubmitAction}><Text color={theme.success}>[ Create ]</Text></Box>
-            <Box ref={createCancelAction}><Text color={theme.muted}>[ Cancel ]</Text></Box>
-          </Box>
-        </Box>
-      ) : null}
-      {!fullScreen && view === "list" ? (
-        <Box marginTop={1}>
-          <Text color={theme.chrome}>
-            ↑/↓ select · N new · C chat · E settings · P pause/resume · D delete
-            · Q back · Ctrl+T theme ({themeLabel(selectedTheme)})
-          </Text>
-        </Box>
-      ) : null}
-
-      {view === "settings" && selectedAgent ? (
-        <Box
-          marginTop={1}
-          flexDirection="column"
-          gap={1}
-          flexGrow={fullScreen ? 1 : 0}
-          minHeight={0}
-        >
-          <Text bold color={theme.text}>
-            {selectedAgent.name} settings
-          </Text>
-          <Box ref={(element) => { settingActions.current[0] = { field: "personality", element }; }}><Text color={theme.muted}>1 · Personality</Text></Box>
-          <Text color={theme.chrome}>
-            {selectedAgent.configuration.system_prompt || "Not configured"}
-          </Text>
-          <Box ref={(element) => { settingActions.current[1] = { field: "workspace", element }; }}><Text color={theme.muted}>2 · Workspace</Text></Box>
-          <Text color={theme.chrome}>
-            {selectedAgent.configuration.workspace || "Default workspace"}
-          </Text>
-          <Box ref={(element) => { settingActions.current[2] = { field: "skills", element }; }}><Text color={theme.muted}>3 · Skills</Text></Box>
-          <Text color={theme.chrome}>
-            {selectedAgent.configuration.skills.join(", ") || "None"}
-          </Text>
-          <Box ref={(element) => { settingActions.current[3] = { field: "mascot", element }; }}><Text color={theme.muted}>4 · Mascot</Text></Box>
-          <Text color={theme.chrome}>
-            {selectedAgent.configuration.mascot || "Auto"}
-          </Text>
-          <Box ref={globalContextAction}><Text color={theme.muted}>
-            G Use global skills, memory, connectors, etc.{" "}
-            <Text
-              color={
-                selectedAgent.configuration.use_global_context
-                  ? theme.success
-                  : theme.warning
-              }
-            >
-              {selectedAgent.configuration.use_global_context ? "ON" : "OFF"}
-            </Text>
-          </Text></Box>
-          <Box ref={networkAction}><Text color={theme.muted}>
-            5 Internet access / web search{" "}
-            <Text
-              color={
-                (selectedAgent.configuration.network_access ?? true)
-                  ? theme.success
-                  : theme.warning
-              }
-            >
-              {(selectedAgent.configuration.network_access ?? true)
-                ? "ON"
-                : "OFF"}
-            </Text>
-          </Text></Box>
-          {editing ? (
-            <Box marginTop={1} flexDirection="column">
-              <Text color={theme.brand}>
-                Editing {editing} · Enter saves · Esc cancels
-              </Text>
-              <Text color={theme.text}>{editValue}▌</Text>
-              <Box flexDirection="row" gap={2}>
-                <Box ref={editSaveAction}><Text color={theme.success}>[ Save ]</Text></Box>
-                <Box ref={editCancelAction}><Text color={theme.muted}>[ Cancel ]</Text></Box>
-              </Box>
-            </Box>
-          ) : null}
-          {!fullScreen ? (
-            <Text color={theme.chrome}>
-              1–4 edit · G global context · 5 internet · Ctrl+T theme (
-              {themeLabel(selectedTheme)}) · Esc back
-            </Text>
-          ) : null}
-        </Box>
-      ) : null}
-
-      {view === "chat" && selectedAgent ? (
-        <Box
-          marginTop={1}
-          flexDirection="column"
-          flexGrow={fullScreen ? 1 : 0}
-          minHeight={0}
-        >
-          <Box flexDirection="row" alignItems="center" gap={1}>
-            <Text bold>{selectedAgent.name}</Text>
-            <Text color={theme.muted}>· {selectedAgent.status}</Text>
-          </Box>
-          <Box
-            marginTop={1}
-            flexDirection="column"
-            gap={1}
-            flexGrow={fullScreen ? 1 : 0}
-            minHeight={0}
-            overflow={fullScreen ? "hidden" : "visible"}
-          >
-            {chatOffset > 0 ? (
-              <Text color={theme.chrome}>
-                ↑ Older messages · scroll down or press End for latest
-              </Text>
-            ) : null}
-            {historyLoading ? (
-              <Text color={theme.muted}>Loading this teammate's history…</Text>
-            ) : chatLines.length === 0 ? (
-              <Text color={theme.muted}>
-                Send a message to start a task with this teammate.
-              </Text>
-            ) : (
-              visibleChatLines.map((line) =>
-                line.role === "user" ? (
-                  <Box key={line.id} flexDirection="row" marginTop={1}>
-                    <Text color={theme.brand}>› </Text>
-                    <Markdown content={line.content} />
-                  </Box>
-                ) : (
-                  <Box key={line.id} flexDirection="column" marginTop={1}>
-                    {line.role === "status" ? (
-                      <Text color={theme.warning}>{line.content}</Text>
-                    ) : line.role === "tool" ? (
-                      <Text color={theme.tool}>↳ {line.content}</Text>
-                    ) : (
-                      <>
-                        <Text color={theme.brand} bold>
-                          {selectedAgent.name}
-                        </Text>
-                        <Markdown content={line.content} />
-                      </>
-                    )}
-                  </Box>
-                ),
-              )
-            )}
-          </Box>
-          {activeTaskId ? <TaskActivity taskId={activeTaskId} /> : null}
-          {pendingQuestion ? (
-            <Box marginTop={1} flexDirection="column">
-              <QuestionPrompt
-                title={`${selectedAgent.name} needs your input`}
-                prompt={pendingQuestion.prompt}
-                choices={pendingQuestion.choices}
-                active={questionChoices.active}
-                typing={chatInput.length > 0}
-                accent={theme.warning}
-                hint={
-                  pendingQuestion.choices.length > 0
-                    ? "↑↓ or a number to choose · Enter confirm · just type to answer your way"
-                    : "Type your answer below and press Enter"
+          <Box marginTop={1}>
+            <ActionRow
+              actions={[
+                { id: "create", label: "create", keyName: "enter" },
+                { id: "cancel", label: "cancel", keyName: "esc" },
+              ]}
+              onAction={(id) => {
+                if (id === "create") void createTeammate();
+                else {
+                  setCreating(false);
+                  setNewName("");
                 }
-                choiceRef={(index, element) => {
-                  questionChoiceElements.current[index] = element;
-                }}
+              }}
+              active={listActive}
+            />
+          </Box>
+        </Box>
+      ) : view === "list" ? (
+        confirmDelete && selectedAgent ? (
+          <DeletePrompt
+            name={selectedAgent.name}
+            active={listActive}
+            onDelete={() => void deleteSelected()}
+            onKeep={() => setConfirmDelete(false)}
+          />
+        ) : (
+          <Box flexDirection="column">
+            <TeammateList
+              agents={agents}
+              index={clampIndex(selected, agents.length + 1)}
+              active={listActive}
+              onIndexChange={setSelected}
+              onNew={startCreating}
+              onAction={listAction}
+            />
+            <Box marginTop={1}>
+              <KeyHints
+                hints={["↑↓ select", "n new", "r refresh", "ctrl+f fullscreen", "q quit", "or click"]}
               />
             </Box>
-          ) : null}
-          <Box ref={chatInputAction} marginTop={1} flexDirection="row" width="100%">
-            <Text color={theme.brand}>› </Text>
-            <Text color={theme.text}>
-              {chatInput.slice(0, chatCursor)}
-              <Text color={theme.brand}>▏</Text>
-              {chatInput.slice(chatCursor)}
-            </Text>
           </Box>
-          <Box ref={chatSendAction} flexDirection="row" alignSelf="flex-end">
-            <Text color={theme.brand}>[ Send ↵ ]</Text>
-          </Box>
-          {!pendingQuestion &&
-          /(?:\*|_|~|`|^#{1,6}(?:\s|$)|^\s*[-*+]\s|^\s*\d+\.\s|^>\s|^\s*```|\[[^\]]+\]\()/m.test(
-            chatInput,
-          ) ? (
-            <Box
-              marginLeft={2}
-              marginTop={1}
-              paddingLeft={1}
-              borderLeft
-              borderColor={theme.border}
-              flexDirection="column"
-            >
-              <Text color={theme.chrome}>Markdown preview</Text>
-              <Markdown content={chatInput} />
-            </Box>
-          ) : null}
-          {!fullScreen ? (
-            <Text color={theme.chrome}>
-              {pendingQuestion
-                ? "Enter answer · Esc back"
-                : "Enter send · Shift+Enter newline · Esc back"}
-              {activeTaskId ? " · Ctrl+C cancel task" : ""} · Shift+drag select
-              · Cmd+C / Ctrl+Shift+C copy · Ctrl+T theme (
-              {themeLabel(selectedTheme)})
-            </Text>
-          ) : null}
-        </Box>
+        )
+      ) : view === "settings" && selectedAgent ? (
+        <TeammateSettings
+          agent={selectedAgent}
+          index={settingIndex}
+          active={listActive}
+          editing={editing}
+          editValue={editValue}
+          onIndexChange={setSettingIndex}
+          onChoose={chooseSetting}
+          onSave={() => void saveSetting()}
+          onCancel={() => {
+            setEditing(null);
+            setEditValue("");
+          }}
+        />
+      ) : view === "chat" && selectedAgent ? (
+        <TeammateChat
+          name={selectedAgent.name}
+          lines={visibleChatLines}
+          loading={historyLoading}
+          older={chatOffset > 0}
+          taskId={activeTaskId}
+          taskStatus={taskStatus}
+          input={chatInput}
+          cursor={chatCursor}
+          question={pendingQuestion}
+          questionIndex={questionChoices.active}
+          active={!blocked}
+          expanded={expandedRuns}
+          fill={fullScreen}
+          inputRef={chatInputAction}
+          onHighlight={questionChoices.highlight}
+          onChoose={(index) => {
+            const choice = pendingQuestion?.choices[index];
+            if (choice) void sendChat(choice);
+            else questionChoices.highlight(index);
+          }}
+          onCancelTask={() => void cancelActiveTask()}
+          onToggle={toggleRun}
+        />
       ) : null}
 
       {error ? (
         <Box marginTop={1}>
-          <Text color={theme.error}>{error}</Text>
+          <Text color={theme.rem}>{safeText(error)}</Text>
         </Box>
       ) : null}
-      {confirmExit && !embedded ? (
-        <Box marginTop={1} borderStyle="round" borderColor={theme.warning} paddingX={1} flexDirection="row" flexWrap="wrap" gap={2}>
-          <Text color={theme.warning}>Exit Teammates?</Text>
-          <Box ref={exitConfirmAction}><Text color={theme.success}>[ Yes, exit ]</Text></Box>
-          <Box ref={exitCancelAction}><Text color={theme.muted}>[ Keep working ]</Text></Box>
-          <Text color={theme.chrome}>Y/Enter confirm · Esc/N cancel</Text>
-        </Box>
-      ) : null}
-      {fullScreen ? (
-        <>
-          <Text color={theme.chrome}>
-            {view === "list"
-              ? "↑/↓ select · C chat · E settings · D delete · Q quit"
-              : view === "settings"
-                ? "1–4 edit · G global context · 5 internet · Esc back"
-                : "Enter send · scroll history · Esc back"}{" "}
-            · Ctrl+T theme ({themeLabel(selectedTheme)}) · Ctrl+F exit
-            fullscreen
-          </Text>
-        </>
-      ) : null}
+      {exitPrompt}
+      <Box marginTop={1}>
+        <PlaceFooter
+          left={view === "list" || !selectedAgent ? "Teammates" : selectedAgent.name}
+          back={{ label: backLabel, onBack: goBack }}
+        />
+      </Box>
     </Box>
   );
 }

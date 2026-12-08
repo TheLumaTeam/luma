@@ -21,9 +21,9 @@ export function NotificationSettings({ agentId, name }: { agentId: string; name:
   const muted = preferences.mutedAgents.includes(agentId);
 
   return <>
-    <div className="luma-settings-subheading"><h3>Notifications</h3><p>Shown when Luma is open but not in front.</p></div>
+    <div className="luma-settings-subheading"><h3>Notifications</h3><p>Shown when Luma is in the background.</p></div>
     <div className="flex flex-col gap-2 text-[12.5px]">
-      <label className="flex items-center gap-2"><input type="checkbox" checked={preferences.enabled} onChange={(event) => save({ enabled: event.target.checked })} /> Notify me when Teammates reply or need me</label>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={preferences.enabled} onChange={(event) => save({ enabled: event.target.checked })} /> Notify me when Teammates finish, reply, or need me</label>
       <label className="flex items-center gap-2"><input type="checkbox" checked={muted} disabled={!preferences.enabled} onChange={(event) => save({ mutedAgents: event.target.checked ? [...preferences.mutedAgents, agentId] : preferences.mutedAgents.filter((id) => id !== agentId) })} /> Mute {name}</label>
       <label className="flex items-center gap-2"><input type="checkbox" checked={preferences.quietHoursEnabled} disabled={!preferences.enabled} onChange={(event) => save({ quietHoursEnabled: event.target.checked })} /> Quiet hours for all Teammates</label>
       {preferences.quietHoursEnabled && <div className="flex items-center gap-2 pl-6">

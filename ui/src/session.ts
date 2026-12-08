@@ -7,6 +7,9 @@ import { startDesktopServer, stopDesktopServer } from "./server";
 import { LumaClient } from "./client";
 
 import { initialState, type UiState } from "./state";
+import { finishTool, keepIfSame, snapshotUpdate, startedTool } from "./transcript";
+import { sendApproveAndAuto, sendDenyAndStop, stillPending } from "./approval";
+import type { Confirmation } from "./approval";
 
 import type { AgentEvent, ServerEvent } from "./protocol";
 import type { AppConfig, SupportedProvider } from "./protocol";
@@ -23,6 +26,10 @@ export function useSession(initialSetup = false) {
     cached: null,
     fresh: null,
   });
+  /** Background git checks, whose failures must not reach the transcript. */
+  const gitPolls = useRef(new Set<string>());
+  /** A request answered before the core said it had heard. */
+  const answered = useRef<Confirmation | null>(null);
 
   function addMessage(
     role: "user" | "assistant" | "error" | "system",
@@ -119,28 +126,17 @@ export function useSession(initialSetup = false) {
             role: "tool",
             content: `${event.data.name}: ${event.data.input}`,
             timestamp: Date.now(),
+            tool: startedTool(event.data.name, event.data.input, Date.now()),
           });
           status = "working";
           activeTool = event.data.name;
           break;
 
-        case "ToolFinished": {
-          const tool = [...messages]
-            .reverse()
-            .find((message) => message.role === "tool");
-          if (tool) {
-            const index = messages.findIndex(
-              (message) => message.id === tool.id,
-            );
-            messages[index] = {
-              ...tool,
-              content: `${tool.content}\n${event.data.name} — ${event.data.duration_ms} ms${event.data.failed ? " (failed)" : ""}${event.data.diff ? `\n${event.data.diff}` : ""}`,
-            };
-          }
+        case "ToolFinished":
+          messages.splice(0, messages.length, ...finishTool(messages, event.data));
           status = "thinking";
           activeTool = null;
           break;
-        }
 
         case "ConfirmationRequired":
           status = "waiting";
@@ -192,6 +188,10 @@ export function useSession(initialSetup = false) {
         ...current,
         messages,
         status,
+        cancelPending:
+          event.type === "Cancelled" || event.type === "Finished"
+            ? false
+            : current.cancelPending,
         activeTool,
         confirmation,
         question,
@@ -219,7 +219,9 @@ export function useSession(initialSetup = false) {
         }
         break;
 
-      case "session":
+      case "session": {
+        const pending = stillPending(event.data.session.confirmation, answered.current);
+        answered.current = pending.answered;
         setState((current) => ({
           ...current,
           session: event.data.session.info,
@@ -243,19 +245,13 @@ export function useSession(initialSetup = false) {
             ].slice(0, 6);
           })(),
           usage: event.data.session.usage,
-          lastPromptTokens: null,
-          messages: event.data.session.messages.map((message) => ({
-            id: crypto.randomUUID(),
-            role: message.role,
-            content: message.content,
-            timestamp: Date.now(),
-          })),
-          status: event.data.session.busy ? "thinking" : "idle",
-          confirmation: event.data.session.confirmation,
+          ...snapshotUpdate(current, event.data.session),
+          confirmation: pending.confirmation,
           question: event.data.session.question ?? null,
           autoMode: event.data.session.auto_mode === true,
         }));
         break;
+      }
 
       case "history_list":
         setState((current) => ({
@@ -278,6 +274,7 @@ export function useSession(initialSetup = false) {
         break;
 
       case "command_output":
+        gitPolls.current.delete(event.data.request_id);
         setState((current) => {
           if (event.data.id === "git_status") {
             try {
@@ -285,16 +282,16 @@ export function useSession(initialSetup = false) {
                 branch?: string;
                 files?: Array<{ path?: string; kind?: string }>;
               };
-              return {
-                ...current,
-                gitStatus: {
-                  branch: value.branch ?? "HEAD",
-                  files: (value.files ?? []).filter(
-                    (file): file is { path: string; kind?: string } =>
-                      typeof file.path === "string",
-                  ),
-                },
-              };
+              const gitStatus = keepIfSame(current.gitStatus, {
+                branch: value.branch ?? "HEAD",
+                files: (value.files ?? []).filter(
+                  (file): file is { path: string; kind?: string } =>
+                    typeof file.path === "string",
+                ),
+              });
+              return gitStatus === current.gitStatus
+                ? current
+                : { ...current, gitStatus };
             } catch {
               return current;
             }
@@ -366,6 +363,7 @@ export function useSession(initialSetup = false) {
             },
           }));
         }
+        if (event.data.event.type === "ConfirmationRequired") answered.current = null;
         handleAgentEvent(event.data.event);
         if (event.data.event.type === "Finished") {
           try {
@@ -460,6 +458,13 @@ export function useSession(initialSetup = false) {
         break;
 
       case "error":
+        if (event.data.request_id && gitPolls.current.delete(event.data.request_id)) {
+          // Usually just not a repository: the branch is left out.
+          setState((current) =>
+            current.gitStatus === null ? current : { ...current, gitStatus: null },
+          );
+          break;
+        }
         addMessage("error", event.data.message);
         setState((current) => ({
           ...current,
@@ -591,7 +596,7 @@ export function useSession(initialSetup = false) {
           ["thinking", "working", "streaming", "waiting"].includes(state.status)
         ) {
           client.send({ type: "cancel" });
-          setState((current) => ({ ...current, status: "cancelling" }));
+          setState((current) => ({ ...current, status: "cancelling", cancelPending: true }));
         } else {
           addMessage("system", "There is no active request to cancel.");
         }
@@ -636,6 +641,14 @@ export function useSession(initialSetup = false) {
       }
     },
     openModelPicker,
+    /** Session totals reach the client only in snapshots, so ask for one. */
+    refreshSnapshot() {
+      try {
+        client.send({ type: "get_session" });
+      } catch {
+        /* The totals shown are then those of the last snapshot. */
+      }
+    },
     toggleAutoMode() {
       try {
         client.send({
@@ -729,10 +742,12 @@ export function useSession(initialSetup = false) {
           type: "history_list",
           data: { request_id: crypto.randomUUID() },
         });
+        const gitRequest = crypto.randomUUID();
+        gitPolls.current.add(gitRequest);
         client.send({
           type: "run_command",
           data: {
-            request_id: crypto.randomUUID(),
+            request_id: gitRequest,
             id: "git_status",
             query: null,
           },
@@ -750,10 +765,12 @@ export function useSession(initialSetup = false) {
     },
     refreshGitStatus() {
       try {
+        const request_id = crypto.randomUUID();
+        gitPolls.current.add(request_id);
         client.send({
           type: "run_command",
           data: {
-            request_id: crypto.randomUUID(),
+            request_id,
             id: "git_status",
             query: null,
           },
@@ -794,6 +811,22 @@ export function useSession(initialSetup = false) {
         status: "working",
       }));
     },
+    /** Switches auto mode on, then approves the pending command. */
+    approveAndAuto() {
+      answered.current = state.confirmation;
+      sendApproveAndAuto((message) => client.send(message));
+      setState((current) => ({ ...current, confirmation: null, status: "working" }));
+    },
+    /** Rejects, then ends the turn so the user can say what to do instead. */
+    denyAndStop() {
+      sendDenyAndStop((message) => client.send(message));
+      setState((current) => ({
+        ...current,
+        confirmation: null,
+        status: "cancelling",
+        cancelPending: true,
+      }));
+    },
     answerQuestion(questionId: string, answer: string) {
       if (!answer.trim()) return;
       client.send({
@@ -803,7 +836,7 @@ export function useSession(initialSetup = false) {
     },
     cancel() {
       client.send({ type: "cancel" });
-      setState((current) => ({ ...current, status: "cancelling" }));
+      setState((current) => ({ ...current, status: "cancelling", cancelPending: true }));
     },
     selectProvider(provider: SupportedProvider, apiKey?: string) {
       setState((current) =>
