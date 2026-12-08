@@ -199,3 +199,27 @@ html .luma-app-shell .luma-composer-actions > .luma-auto-mode[aria-pressed="true
   background: color-mix(in srgb, var(--luma-warning) 16%, transparent);
   color: var(--luma-warning);
 }
+
+/* Auto mode switch in the Teammate composer: a fast-forward icon, filled
+   with the warning colour when on, like the Code composer's switch. */
+html .luma-app-shell .luma-teammate-composer-row > .luma-teammate-auto-mode {
+  display: flex;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--luma-text-muted);
+}
+html .luma-app-shell .luma-teammate-composer-row > .luma-teammate-auto-mode:hover:not(:disabled) {
+  background: var(--luma-surface-hover);
+  color: var(--luma-text);
+}
+html .luma-app-shell .luma-teammate-composer-row > .luma-teammate-auto-mode[aria-pressed="true"] {
+  border-color: var(--luma-warning);
+  background: color-mix(in srgb, var(--luma-warning) 16%, transparent);
+  color: var(--luma-warning);
+}
+html .luma-app-shell .luma-teammate-composer-row > .luma-teammate-auto-mode:disabled { opacity: .4; }

@@ -576,6 +576,14 @@ function SettingsIcon() {
   );
 }
 
+function FastForwardIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M4 6.2v11.6a.8.8 0 0 0 1.25.66L13 13.1V17.8a.8.8 0 0 0 1.25.66l8.2-5.8a.8.8 0 0 0 0-1.32l-8.2-5.8A.8.8 0 0 0 13 6.2v4.7L5.25 5.54A.8.8 0 0 0 4 6.2Z" />
+    </svg>
+  );
+}
+
 function StopIcon() {
   return (
     <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
@@ -4659,6 +4667,15 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
                     }} placeholder={steerableTask?.status === "waiting_for_input" ? `Answer ${selectedAgent.name} in your own words…` : steerableTask ? `Add something while ${selectedAgent.name} works…` : `Message ${selectedAgent.name}…`} maxHeight={88} />
                     <TeammateModelDropdown key={`${selectedAgent.id}:${selectedAgent.configuration.provider}:${selectedAgent.configuration.endpoint}`} agent={selectedAgent} onChanged={() => void refresh()} onOpenAdvanced={() => setModelPickerOpen(true)} />
                     <ComposerQuickSettings sendWithEnter={sendWithEnter} onSendWithEnterChange={onSendWithEnterChange} autoScrollToLatest={autoScrollToLatest} onAutoScrollToLatestChange={onAutoScrollToLatestChange} showToolActivity={showToolActivity} onShowToolActivityChange={onShowToolActivityChange} onOpenSettings={onOpenSettings} showCodeOptions={false} />
+                    <button
+                      type="button"
+                      className="luma-teammate-auto-mode"
+                      aria-label="Auto mode"
+                      aria-pressed={selectedAgent.configuration.auto_mode === true}
+                      title={selectedAgent.configuration.auto_mode ? `Auto mode is on: ${selectedAgent.name} runs shell commands judged safe without asking. Click to turn off.` : `Auto mode: let ${selectedAgent.name} run shell commands judged safe without asking. Everything else still asks.`}
+                      disabled={busy}
+                      onClick={() => void perform(() => saveAgentConfiguration({ ...selectedAgent.configuration, auto_mode: !selectedAgent.configuration.auto_mode }))}
+                    ><FastForwardIcon /></button>
                     <span className="luma-teammate-composer-shortcut">{sendHint(sendWithEnter)}</span>
                     {activeComposerTaskId && !hasMentionRoute && <button type="button" aria-label="Stop current task" title="Stop current task" disabled={busy || stoppingTaskId === activeComposerTaskId || cancellingTasks.includes(activeComposerTaskId)} onClick={() => {
                       const taskId = activeComposerTaskId;

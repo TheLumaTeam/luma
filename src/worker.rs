@@ -350,6 +350,11 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
         store.save_run_permissions(&task, &permissions)?;
     }
     agent.set_permission_profile(permissions);
+    if crate::runtime::auto_mode_applies(&agent_record.configuration, &task) {
+        let auto_mode = crate::safety::AutoMode::default();
+        auto_mode.set(true);
+        agent.set_auto_mode(auto_mode);
+    }
     agent.set_budget(crate::budget::BudgetGuard::new(
         store.clone(),
         &agent_record.id,

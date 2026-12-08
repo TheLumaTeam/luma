@@ -384,6 +384,9 @@ pub struct AgentConfiguration {
     pub task_budget_usd: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_token_budget: Option<u64>,
+    /// Auto mode: shell commands judged safe run without asking, as with
+    /// `/auto` in a Code session. Everything else still asks.
+    pub auto_mode: bool,
 }
 
 impl Default for AgentConfiguration {
@@ -408,6 +411,7 @@ impl Default for AgentConfiguration {
             daily_token_budget: None,
             task_budget_usd: None,
             task_token_budget: None,
+            auto_mode: false,
         }
     }
 }
@@ -4246,6 +4250,13 @@ fn same_workspace(left: Option<&str>, right: Option<&str>) -> bool {
     }
 }
 
+/// Whether a Teammate's auto mode covers this run. Only runs the user
+/// started: one another Teammate started carries a permission ceiling, and
+/// auto mode would clear its shell reads without the user.
+pub fn auto_mode_applies(configuration: &AgentConfiguration, task: &TaskRecord) -> bool {
+    configuration.auto_mode && task.permission_ceiling.is_none()
+}
+
 pub(crate) fn validate_workspace(path: &str, configuration: &AgentConfiguration) -> Result<()> {
     let canonical = PathBuf::from(path)
         .canonicalize()
@@ -4396,6 +4407,31 @@ fn from_json_or_plain_string<T: DeserializeOwned>(value: &str) -> Result<T, serd
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_mode_covers_only_runs_the_user_started() {
+        let store = RuntimeStore::open_in_memory_for_tests();
+        let configuration = AgentConfiguration {
+            auto_mode: true,
+            ..Default::default()
+        };
+        let ada = store
+            .create_agent("Ada", None, AgentKind::Teammates, configuration.clone())
+            .unwrap();
+        let mut task = store
+            .create_task(&ada.id, "Tidy the repo", None, None, false, None)
+            .unwrap();
+        assert!(auto_mode_applies(&configuration, &task));
+        assert!(!auto_mode_applies(&AgentConfiguration::default(), &task));
+        task.permission_ceiling = Some(PermissionProfile::default());
+        assert!(!auto_mode_applies(&configuration, &task));
+    }
+
+    #[test]
+    fn auto_mode_is_off_in_older_stored_configurations() {
+        let stored: AgentConfiguration = serde_json::from_str(r#"{"system_prompt":""}"#).unwrap();
+        assert!(!stored.auto_mode);
+    }
 
     #[test]
     fn unprompted_messages_cannot_load_remote_content() {

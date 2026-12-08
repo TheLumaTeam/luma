@@ -235,6 +235,8 @@ export type AgentConfiguration = {
   task_budget_usd?: number | null;
   task_token_budget?: number | null;
   recover_interrupted_tasks: boolean;
+  /** Shell commands judged safe run without asking. Older cores omit it. */
+  auto_mode?: boolean;
 };
 
 export type AgentRecord = {
@@ -724,6 +726,7 @@ function isAgentRecord(value: unknown): value is AgentRecord {
     && Array.isArray(config.allowed_workspaces) && config.allowed_workspaces.every(isString)
     && Array.isArray(config.enabled_tools) && config.enabled_tools.every(isString)
     && (config.network_access === undefined || config.network_access === null || typeof config.network_access === "boolean")
+    && (config.auto_mode === undefined || typeof config.auto_mode === "boolean")
     && Array.isArray(permissions.allowed_tools) && permissions.allowed_tools.every(isString)
     && Array.isArray(permissions.denied_tools) && permissions.denied_tools.every(isString)
     && typeof permissions.auto_approve_read_only === "boolean"
