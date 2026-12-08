@@ -4,8 +4,19 @@ All notable changes to Luma are documented here.
 
 ## [Unreleased]
 
+## [1.0.0-beta.4] - 2026-12-08
+
+This beta moves Luma Desktop from Electron to Tauri, redraws the terminal
+client, and tracks what every Teammate model call costs, with optional budgets.
+
 ### Added
 
+- Luma Desktop is now a Tauri app, and the installer bundle ships it.
+- An auto mode switch in the Teammate composer, for runs the user starts
+  directly.
+- Notifications when Teammate tasks finish, and Teammates can message each
+  other.
+- The Pages skill is bundled for Teammates.
 - Usage records for every model call a Teammate makes, with per-task and
   per-Teammate totals in Desktop.
 - Per-model prices in `config.toml`.
@@ -13,8 +24,12 @@ All notable changes to Luma are documented here.
 
 ### Changed
 
+- The terminal client is redrawn: transcript, input, diffs, pickers, approval
+  prompts and Teammates, with dark and light themes and mouse hover.
+- Desktop is redesigned around two workspace accents.
 - Cost is no longer estimated at a flat rate. Models without a configured price
   have an unknown cost.
+- A peer run asks before reading another workspace, and is denied by default.
 
 ### Fixed
 
@@ -23,6 +38,10 @@ All notable changes to Luma are documented here.
   tokens are read.
 - The gateway no longer drops Teammate tool results, which had left finished
   tool actions marked as uncertain.
+- A Teammate task is marked completed when its reply finishes.
+- Desktop opens web links with the system URL handler.
+- Provider model lists are cached, and the model picker keeps its size while
+  loading.
 
 ## [1.0.0-beta.3] - 2026-11-28
 
