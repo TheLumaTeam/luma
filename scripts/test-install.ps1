@@ -120,8 +120,11 @@ try {
     # --- when that fails the install still succeeds and says what to do ---
     $DownloadsBefore = $global:LumaTestWebView2Downloads
     $env:LUMA_TEST_WEBVIEW2_MISSING = "1"
-    $Output = & $Installer *>&1 | Out-String
+    # One line per message: Out-String would wrap long warnings at the
+    # console width and split the phrases checked below.
+    $Output = (& $Installer *>&1 | ForEach-Object { "$_" }) -join "`n"
     $env:LUMA_TEST_WEBVIEW2_MISSING = $null
+    Write-Host $Output
     Assert ($global:LumaTestWebView2Downloads -eq $DownloadsBefore + 1) "the WebView2 installer was not downloaded"
     Assert ($Output -match "needs Microsoft Edge WebView2") "the installer did not say WebView2 is needed"
     Assert ($Output -match "not signed by Microsoft") "an unsigned WebView2 installer was not refused"
