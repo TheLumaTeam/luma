@@ -66,7 +66,7 @@ function shorten(value: string, max = 70) {
 
 const PATH_KEYS = ["path", "file_path", "filePath", "target", "directory", "dir"];
 
-const FIXED: Record<string, string> = {
+export const FIXED: Record<string, string> = {
   run_command: "Ran a command",
   save_memory: "Saved a note",
   recall_memory: "Checked notes",
@@ -91,11 +91,49 @@ const FIXED: Record<string, string> = {
   inspect_project: "Looked over the project",
   list_skills: "Checked available skills",
   browser_automate: "Used the browser",
+  analyze_codebase: "Looked over the code",
+  git_changes: "Checked what changed",
+  git_stage: "Staged changes",
+  git_unstage: "Unstaged changes",
+  git_revert: "Undid changes to files",
+  github_get_repository: "Looked up the repository on GitHub",
+  github_get_pull_request: "Looked at a pull request",
+  github_get_pull_request_files: "Looked at a pull request's files",
+  github_list_issues: "Looked at the issues",
+  github_list_pull_requests: "Looked at the pull requests",
+  github_list_pull_request_reviews: "Looked at a pull request's reviews",
+  github_list_workflow_runs: "Checked the CI runs",
+  github_create_issue: "Opened an issue",
+  github_create_pull_request: "Opened a pull request",
+  github_comment_on_issue: "Commented on GitHub",
+  cache_read: "Read saved work",
+  cache_list: "Looked through saved work",
+  cache_write: "Saved work",
+  cache_create_directory: "Made a folder for saved work",
+  cache_delete: "Removed saved work",
+  list_routines: "Checked routines",
+  load_routine: "Used a routine",
+  propose_skill: "Drafted a skill",
+  learn_workflow: "Drafted a routine",
+  list_scheduled_tasks: "Checked the schedule",
+  schedule_task: "Scheduled a task",
+  cancel_scheduled_task: "Cancelled a scheduled task",
+  create_monitor: "Set up a recurring check",
+  add_task_dependency: "Ordered teammates' tasks",
+  create_team: "Created a team",
+  add_team_member: "Added someone to a team",
+  list_teams: "Looked up the teams",
+  ask_question: "Asked you a question",
+  message_user: "Sent you a message",
+  evaluate_agent: "Checked how a teammate is doing",
+  execution_metrics: "Checked usage and timing",
 };
 
 export function friendlyToolLabel(name: string, input: string): string {
   const connector = /^mcp__(.+?)__(.+)$/.exec(name);
   if (connector) return `Used ${humanizeToolName(connector[1])}: ${humanizeToolName(connector[2]).toLowerCase()}`;
+  const plugin = /^plugin__(.+?)__(.+)$/.exec(name);
+  if (plugin) return `Used the ${humanizeToolName(plugin[1])} plugin: ${humanizeToolName(plugin[2]).toLowerCase()}`;
   if (FIXED[name]) return FIXED[name];
 
   const data = parseToolInput(name, input);
