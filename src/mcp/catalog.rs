@@ -67,9 +67,10 @@ pub struct CatalogOption {
 }
 
 impl CatalogOption {
-    /// Luma's MCP client has no OAuth sign-in flow.
+    /// OAuth options install like any other; the user signs in afterwards.
+    /// Only remote servers can sign in.
     pub fn is_installable(&self) -> bool {
-        self.auth != CatalogAuth::Oauth
+        self.auth != CatalogAuth::Oauth || self.transport == McpTransport::Http
     }
 }
 
@@ -453,7 +454,7 @@ pub fn server_config(
         .ok_or_else(|| anyhow!("'{}' has no install option '{option_id}'", entry.id))?;
     if !option.is_installable() {
         bail!(
-            "'{}' needs OAuth sign-in, which Luma does not support yet",
+            "'{}' needs a browser sign-in, which Luma supports only for remote servers",
             entry.name
         );
     }
@@ -502,6 +503,8 @@ pub fn server_config(
         env: fill_map(&option.env, &values)?,
         enabled: false,
         catalog_id: Some(entry.id.clone()),
+        oauth: option.auth == CatalogAuth::Oauth,
+        signed_in: false,
     })
 }
 
@@ -657,14 +660,15 @@ mod tests {
     }
 
     #[test]
-    fn oauth_options_are_listed_but_not_installed() {
+    fn remote_oauth_options_install_and_sign_in_afterwards() {
         let entry = entry(
             json!({ "id": "oauth", "label": "Sign in", "transport": "http",
                                   "auth": "oauth", "url": "https://mcp.example.com" }),
         );
         assert!(validate(&entry).is_ok());
-        let error = server_config(&entry, "oauth", &BTreeMap::new()).unwrap_err();
-        assert!(error.to_string().contains("OAuth"));
+        let server = server_config(&entry, "oauth", &BTreeMap::new()).unwrap();
+        assert!(server.oauth);
+        assert!(!server.enabled);
     }
 
     #[test]

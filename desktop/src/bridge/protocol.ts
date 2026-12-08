@@ -144,6 +144,8 @@ export function createProtocolMethods({ call, subscribe, workspacePath }: Protoc
     setMcpEnabled: (id: string, enabled: boolean) => mcp({ type: "mcp_set_enabled", data: { request_id, id, enabled } }),
     updateMcp: (server: any) => mcp({ type: "mcp_update", data: { request_id, server } }),
     removeMcp: async (id: string) => (await ask("mcp_deleted", { type: "mcp_remove", data: { request_id, id } })).deleted,
+    signInMcp: (id: string) => mcp({ type: "mcp_sign_in", data: { request_id, id } }),
+    signOutMcp: (id: string) => mcp({ type: "mcp_sign_out", data: { request_id, id } }),
 
     getApprovals: async () => (await ask("approvals", { type: "approvals_list", data: { request_id } })).approvals,
     resolveApproval: async (id: string, allowed: boolean) => (await ask("approval_resolved", { type: "approval_resolve", data: { request_id, id, allowed } })).approval,

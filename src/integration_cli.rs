@@ -122,7 +122,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 {
                     "  [installed]"
                 } else if !entry.options.iter().any(|option| option.is_installable()) {
-                    "  [needs OAuth, not supported yet]"
+                    "  [needs a local OAuth install, not supported]"
                 } else {
                     ""
                 };
@@ -155,7 +155,7 @@ pub fn run(args: &[String]) -> Result<()> {
                     .map(|option| option.id.as_str())
                     .ok_or_else(|| {
                         anyhow::anyhow!(
-                            "'{}' needs OAuth sign-in, which Luma does not support yet",
+                            "'{}' needs a browser sign-in, which Luma supports only for remote servers",
                             entry.name
                         )
                     })?,
@@ -261,6 +261,28 @@ pub fn run(args: &[String]) -> Result<()> {
             }
             println!("Removed MCP server {id}.");
         }
+        ("mcp", "login") => {
+            let id = one(values, "luma mcp login <id>")?;
+            let server = crate::mcp::McpManager.get(id)?;
+            println!("Opening your browser to sign in to {}…", server.name);
+            crate::mcp::oauth::sign_in_blocking(server, |url| {
+                if crate::mcp::oauth::open_in_browser(url).is_err() {
+                    println!("Open this link to sign in:\n{url}");
+                }
+                Ok(())
+            })?;
+            crate::mcp::McpManager.mark_oauth(id)?;
+            println!("Signed in to {id}.");
+        }
+        ("mcp", "logout") => {
+            let id = one(values, "luma mcp logout <id>")?;
+            crate::mcp::McpManager.get(id)?;
+            if crate::mcp::oauth::sign_out(id)? {
+                println!("Signed out of {id}.");
+            } else {
+                println!("{id} has no saved sign-in.");
+            }
+        }
         ("mcp", "tools") => {
             let id = one(values, "luma mcp tools <id>")?;
             let tools = crate::mcp::McpManager.tools(id)?;
@@ -343,7 +365,7 @@ fn print_entry(entry: &CatalogEntry) {
         let state = if option.is_installable() {
             ""
         } else {
-            "  [OAuth, not supported yet]"
+            "  [OAuth on a local server, not supported]"
         };
         println!("\n  --option {}  {}{state}", option.id, option.label);
         println!("    {}", describe_option(option));

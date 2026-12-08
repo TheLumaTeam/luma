@@ -152,7 +152,7 @@ fn every_request_type_is_listed_and_others_are_refused() {
         browser_take_control browser_release browser_clear groups_list group_create group_delete \
         group_post group_transcript agent_presence_list plugins_list plugin_install \
         plugin_set_enabled plugin_uninstall mcp_list mcp_catalog mcp_catalog_install \
-        mcp_add_stdio mcp_add_http mcp_set_enabled mcp_update mcp_remove approvals_list \
+        mcp_add_stdio mcp_add_http mcp_set_enabled mcp_update mcp_remove mcp_sign_in mcp_sign_out approvals_list \
         approval_resolve memory_list memory_add memory_delete schedules_list check_in_set \
         schedule_create schedule_set_enabled schedule_delete event_triggers_list \
         event_trigger_create event_trigger_set_enabled event_trigger_delete get_providers \
@@ -168,12 +168,13 @@ fn every_request_type_is_listed_and_others_are_refused() {
             "browser_release",
             "browser_clear",
             "mcp_catalog",
+            "mcp_sign_in",
             "get_models",
             "set_model",
             "set_session_model"
         ]
         .map(secs),
-        [10, 60, 30, 30, 25, 60, 60, 60]
+        [10, 60, 30, 30, 25, 320, 60, 60, 60]
     );
     let h = echo("agents");
     for name in ["shutdown", "test_provider", "prompt"] {

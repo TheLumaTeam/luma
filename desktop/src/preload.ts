@@ -99,6 +99,8 @@ contextBridge.exposeInMainWorld("luma", {
   setMcpEnabled: (id: string, enabled: boolean): Promise<McpServerConfig> => invoke("luma:set-mcp-enabled", id, enabled),
   updateMcp: (server: McpServerConfig): Promise<McpServerConfig> => invoke("luma:update-mcp", server),
   removeMcp: (id: string): Promise<boolean> => invoke("luma:remove-mcp", id),
+  signInMcp: (id: string): Promise<McpServerConfig> => invoke("luma:sign-in-mcp", id),
+  signOutMcp: (id: string): Promise<McpServerConfig> => invoke("luma:sign-out-mcp", id),
   getApprovals: (): Promise<ApprovalRecord[]> => invoke("luma:get-approvals"),
   resolveApproval: (id: string, allowed: boolean): Promise<ApprovalRecord> => invoke("luma:resolve-approval", id, allowed),
   getMemory: (scope: MemoryScope, scopeId: string): Promise<MemoryEntry[]> => invoke("luma:get-memory", scope, scopeId),

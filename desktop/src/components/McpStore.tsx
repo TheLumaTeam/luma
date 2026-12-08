@@ -29,8 +29,8 @@ function errorMessage(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
 }
 
-/** Luma's MCP client has no OAuth sign-in flow. */
-const installable = (option: McpCatalogOption) => option.auth !== "oauth";
+/** OAuth sign-in works for remote servers only. */
+const installable = (option: McpCatalogOption) => option.auth !== "oauth" || option.transport === "http";
 
 function matches(entry: McpCatalogEntry, query: string): boolean {
   const text = [entry.id, entry.name, entry.publisher, entry.description, categoryName(entry.category)]
@@ -158,8 +158,10 @@ function StoreEntry({ entry, installed, idTaken, open, onToggle, onChanged }: En
   const [optionId, setOptionId] = useState(supported[0]?.id ?? entry.options[0]?.id);
   const [values, setValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
   const [error, setError] = useState("");
   const option = entry.options.find((item) => item.id === optionId) ?? entry.options[0];
+  const needsSignIn = Boolean(installed?.oauth && !installed.signed_in);
   const detailsId = `mcp-store-${entry.id}`;
 
   async function act(action: () => Promise<unknown>) {
@@ -185,7 +187,16 @@ function StoreEntry({ entry, installed, idTaken, open, onToggle, onChanged }: En
         .map((input) => [input.key, values[input.key]?.trim() ?? ""])
         .filter(([, value]) => value),
     );
-    void act(() => window.luma.installMcp({ entry_id: entry.id, option_id: option.id, inputs }));
+    void act(async () => {
+      const server = await window.luma.installMcp({ entry_id: entry.id, option_id: option.id, inputs });
+      if (option.auth === "oauth") await signIn(server.id);
+    });
+  }
+
+  async function signIn(id: string) {
+    setSigningIn(true);
+    try { await window.luma.signInMcp(id); }
+    finally { setSigningIn(false); }
   }
 
   return (
@@ -196,9 +207,10 @@ function StoreEntry({ entry, installed, idTaken, open, onToggle, onChanged }: En
           <strong>{entry.name}</strong>
           <span>{entry.description}</span>
         </span>
-        {installed ? <span className="mcp-store-badge is-installed">Installed</span>
-          : supported.length === 0 ? <span className="mcp-store-badge">Needs OAuth</span>
-            : null}
+        {needsSignIn ? <span className="mcp-store-badge">Sign in needed</span>
+          : installed ? <span className="mcp-store-badge is-installed">Installed</span>
+            : supported.length === 0 ? <span className="mcp-store-badge">Not supported</span>
+              : null}
       </button>
 
       {open && (
@@ -209,10 +221,14 @@ function StoreEntry({ entry, installed, idTaken, open, onToggle, onChanged }: En
           </p>
           {entry.notes?.map((note) => <p className="mcp-store-note" key={note}>{note}</p>)}
           {error && <p className="mcp-store-failure" role="alert">{error}</p>}
+          {signingIn && <p className="mcp-store-note" role="status">Finish signing in to {entry.name} in your browser. Luma waits up to five minutes.</p>}
 
           {installed ? (
             <div className="mcp-store-actions">
-              <span>{installed.enabled ? "Enabled." : "Installed but turned off. Enable it under Installed."}</span>
+              <span>{needsSignIn ? "Sign in so Luma can use it." : installed.enabled ? "Enabled." : "Installed but turned off. Enable it under Installed."}</span>
+              {installed.oauth && (installed.signed_in
+                ? <button type="button" className="luma-btn-secondary" disabled={busy} onClick={() => void act(() => window.luma.signOutMcp(installed.id))}>Sign out</button>
+                : <button type="button" className="luma-btn-primary" disabled={busy} onClick={() => void act(() => signIn(installed.id))}>{signingIn ? "Waiting for browser…" : "Sign in"}</button>)}
               <button
                 type="button"
                 className="luma-btn-ghost extensions-danger"
@@ -234,7 +250,7 @@ function StoreEntry({ entry, installed, idTaken, open, onToggle, onChanged }: En
                   <select className="luma-input" value={option.id} onChange={(event) => { setOptionId(event.target.value); setValues({}); setError(""); }}>
                     {entry.options.map((item) => (
                       <option key={item.id} value={item.id}>
-                        {item.label}{installable(item) ? "" : " (not supported yet)"}
+                        {item.label}{installable(item) ? "" : " (not supported)"}
                       </option>
                     ))}
                   </select>
@@ -266,14 +282,14 @@ function StoreEntry({ entry, installed, idTaken, open, onToggle, onChanged }: En
                   ))}
                   {idTaken && <p className="mcp-store-failure">A server with the ID “{entry.id}” is already set up. Remove it under Installed first.</p>}
                   <div className="mcp-store-actions">
-                    <span>Installs turned off, so you can check it before enabling.</span>
+                    <span>{option.auth === "oauth" ? "Installs turned off, then opens your browser to sign in." : "Installs turned off, so you can check it before enabling."}</span>
                     <button type="submit" className="luma-btn-primary" disabled={busy || idTaken}>
-                      {busy ? "Installing…" : "Install"}
+                      {signingIn ? "Waiting for browser…" : busy ? "Installing…" : option.auth === "oauth" ? "Install and sign in" : "Install"}
                     </button>
                   </div>
                 </>
               ) : (
-                <p className="mcp-store-note">This connection needs OAuth sign-in, which Luma does not support yet.</p>
+                <p className="mcp-store-note">This connection signs in with a browser but runs on this computer, which Luma doesn't support. Pick a remote connection if there is one.</p>
               )}
             </form>
           )}

@@ -289,7 +289,7 @@ export type InstalledPlugin = { id: string; enabled: boolean; installed_at: numb
 export type PluginToolManifest = { name: string; description: string; model_guide?: string | null; read_only: boolean; requires_network: boolean; input_schema?: unknown };
 export type PluginManifest = { schema_version: number; id: string; name: string; version: string; description: string; command: string; args: string[]; tools: PluginToolManifest[] };
 export type PluginEntry = [InstalledPlugin, PluginManifest];
-export type McpServerConfig = { id: string; name: string; transport: "stdio" | "http"; url: string | null; headers: Record<string, string>; command: string; args: string[]; env: Record<string, string>; enabled: boolean; catalog_id?: string | null };
+export type McpServerConfig = { id: string; name: string; transport: "stdio" | "http"; url: string | null; headers: Record<string, string>; command: string; args: string[]; env: Record<string, string>; enabled: boolean; catalog_id?: string | null; /** Signs in with OAuth instead of a fixed header. */ oauth?: boolean; /** A sign-in is saved. Reported by Core, never sent back. */ signed_in?: boolean };
 export type McpCatalogInput = { key: string; label: string; secret: boolean; required: boolean; default?: string };
 /** Empty fields are left off the wire. `{{KEY}}` marks where an input goes. */
 export type McpCatalogOption = { id: string; label: string; transport: "stdio" | "http"; auth: "none" | "api_key" | "oauth"; url?: string; headers?: Record<string, string>; command?: string; args?: string[]; env?: Record<string, string>; inputs?: McpCatalogInput[] };
@@ -436,6 +436,9 @@ export type ClientMessage =
   | { type: "mcp_set_enabled"; data: { request_id: string; id: string; enabled: boolean } }
   | { type: "mcp_update"; data: { request_id: string; server: McpServerConfig } }
   | { type: "mcp_remove"; data: { request_id: string; id: string } }
+  /** Opens the browser and answers with mcp_saved once the user finishes, which can take minutes. Needs the "mcp_oauth" capability. */
+  | { type: "mcp_sign_in"; data: { request_id: string; id: string } }
+  | { type: "mcp_sign_out"; data: { request_id: string; id: string } }
   | { type: "approvals_list"; data: { request_id: string } }
   | { type: "approval_resolve"; data: { request_id: string; id: string; allowed: boolean } }
   | { type: "memory_list"; data: { request_id: string; scope: MemoryScope; scope_id: string; query: string | null; limit: number | null } }
