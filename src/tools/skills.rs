@@ -22,7 +22,25 @@ struct Skill {
     name: String,
     description: String,
     path: PathBuf,
+    embedded_content: Option<&'static str>,
 }
+
+const BUILT_IN_SKILLS: &[(&str, &str)] = &[
+    (
+        "ask-question",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/skills/ask-question/SKILL.md"
+        )),
+    ),
+    (
+        "pages",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/skills/pages/SKILL.md"
+        )),
+    ),
+];
 
 #[derive(Debug, Deserialize)]
 struct LoadInput {
@@ -94,16 +112,14 @@ impl Tool for LoadSkill {
                 )
             })?;
 
-        let metadata = fs::metadata(&skill.path)?;
-        if metadata.len() > MAX_SKILL_BYTES {
+        let content = skill_content(skill)?;
+        if content.len() as u64 > MAX_SKILL_BYTES {
             bail!(
                 "Skill '{}' exceeds the {} KB size limit",
                 skill.name,
                 MAX_SKILL_BYTES / 1024
             );
         }
-        let content = fs::read_to_string(&skill.path)
-            .with_context(|| format!("failed to read skill {}", skill.path.display()))?;
         let (_, body) = split_frontmatter(&content)?;
 
         Ok(format!(
@@ -197,15 +213,13 @@ pub fn load_agent_skill(workspace: &Path, name: &str) -> Result<String> {
         .into_iter()
         .find(|skill| skill.name == name)
         .ok_or_else(|| anyhow!("configured skill '{name}' was not found"))?;
-    let metadata = fs::metadata(&skill.path)?;
-    if metadata.len() > MAX_SKILL_BYTES {
+    let content = skill_content(&skill)?;
+    if content.len() as u64 > MAX_SKILL_BYTES {
         bail!(
             "Skill '{name}' exceeds the {} KB size limit",
             MAX_SKILL_BYTES / 1024
         );
     }
-    let content = fs::read_to_string(&skill.path)
-        .with_context(|| format!("failed to read skill {}", skill.path.display()))?;
     let (_, body) = split_frontmatter(&content)?;
     Ok(format!(
         "# Skill: {}\n\nDescription: {}\nSkill directory: {}\n\n{}",
@@ -214,6 +228,16 @@ pub fn load_agent_skill(workspace: &Path, name: &str) -> Result<String> {
         skill.path.parent().unwrap_or(Path::new(".")).display(),
         body.trim()
     ))
+}
+
+fn skill_content(skill: &Skill) -> Result<String> {
+    match fs::read_to_string(&skill.path) {
+        Ok(content) => Ok(content),
+        Err(error) => skill
+            .embedded_content
+            .map(str::to_owned)
+            .ok_or_else(|| anyhow!("failed to read skill {}: {error}", skill.path.display())),
+    }
 }
 
 fn discover_skills(workspace: &Path, user_dirs: &[PathBuf]) -> Vec<Skill> {
@@ -275,6 +299,10 @@ fn discover_skills(workspace: &Path, user_dirs: &[PathBuf]) -> Vec<Skill> {
                 continue;
             }
             skills.entry(name.clone()).or_insert_with(|| Skill {
+                embedded_content: BUILT_IN_SKILLS
+                    .iter()
+                    .find(|(built_in_name, _)| *built_in_name == name)
+                    .map(|(_, content)| *content),
                 name,
                 description,
                 path: canonical_skill,
@@ -286,6 +314,33 @@ fn discover_skills(workspace: &Path, user_dirs: &[PathBuf]) -> Vec<Skill> {
         if skills.len() >= MAX_SKILLS {
             break;
         }
+    }
+
+    // Embed first-party skills in the binary. A source-tree path works during
+    // development, but is not guaranteed to exist in packaged builds or when
+    // the core is launched from another working directory.
+    for (name, content) in BUILT_IN_SKILLS {
+        if skills.contains_key(*name) || skills.len() >= MAX_SKILLS {
+            continue;
+        }
+        let Ok((frontmatter, _)) = split_frontmatter(content) else {
+            continue;
+        };
+        let Some((declared_name, description)) = parse_metadata(frontmatter) else {
+            continue;
+        };
+        if declared_name != *name || description.trim().is_empty() || description.len() > 1024 {
+            continue;
+        }
+        skills.insert(
+            (*name).to_owned(),
+            Skill {
+                name: (*name).to_owned(),
+                description,
+                path: PathBuf::from(format!("bundled://{name}/SKILL.md")),
+                embedded_content: Some(content),
+            },
+        );
     }
     skills.into_values().collect()
 }
@@ -471,6 +526,35 @@ mod tests {
         assert!(loaded.contains("finished, working web experience"));
         assert!(loaded.contains("Make every visible control work"));
         assert!(loaded.contains("browser"));
+    }
+
+    #[test]
+    fn built_in_skill_uses_embedded_content_if_its_file_disappears() {
+        let workspace = tempfile::tempdir().unwrap();
+        let skills_root = workspace.path().join(".agents/skills");
+        write_skill(
+            &skills_root,
+            "pages",
+            "pages",
+            "Workspace override",
+            "Workspace-specific instructions.",
+        );
+
+        let discovered = discover_skills(workspace.path(), &[]);
+        let skill = discovered
+            .iter()
+            .find(|skill| skill.name == "pages")
+            .unwrap();
+        assert!(skill.embedded_content.is_some());
+        assert!(
+            skill_content(skill)
+                .unwrap()
+                .contains("Workspace-specific instructions.")
+        );
+
+        fs::remove_file(&skill.path).unwrap();
+        let recovered = skill_content(skill).unwrap();
+        assert!(recovered.contains("finished, working web experience"));
     }
 
     #[test]

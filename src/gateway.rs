@@ -23,7 +23,15 @@ const HANDSHAKE: &[u8] = b"LUMA_GATEWAY\n";
 
 pub async fn ensure_running() -> Result<()> {
     if is_running().await {
-        return Ok(());
+        // Task workers are spawned from the gateway's own executable, so a
+        // gateway left running by another build (an installed release while
+        // developing, or this binary before a rebuild) would run every
+        // Teammate task with that other build's code and bundled skills.
+        if recorded_identity().as_deref() == executable_identity().as_deref() {
+            return Ok(());
+        }
+        tracing::warn!("replacing a Luma gateway that runs a different core executable");
+        stop_and_wait().await?;
     }
 
     let executable = std::env::current_exe().context("locating the Luma core executable")?;
@@ -82,15 +90,59 @@ pub async fn stop() -> Result<()> {
         println!("Luma gateway is already stopped.");
         return Ok(());
     }
+    stop_and_wait().await?;
+    println!("Luma gateway stopped.");
+    Ok(())
+}
+
+/// Stop a running gateway without printing: `desktop-server` calls this and
+/// its stdout carries the JSONL protocol.
+async fn stop_and_wait() -> Result<()> {
     send_stop_request().await?;
     for _ in 0..80 {
         if !is_running().await {
-            println!("Luma gateway stopped.");
             return Ok(());
         }
         sleep(Duration::from_millis(100)).await;
     }
     bail!("Luma gateway did not stop within 8 seconds")
+}
+
+fn identity_path() -> std::path::PathBuf {
+    config::config_dir().join("gateway.binary")
+}
+
+/// Which build this process is: its executable path plus the file's size and
+/// modification time, so a rebuild at the same path counts as different.
+fn executable_identity() -> Option<String> {
+    let executable = std::env::current_exe().ok()?;
+    let executable = std::fs::canonicalize(&executable).unwrap_or(executable);
+    let metadata = std::fs::metadata(&executable).ok()?;
+    let modified = metadata
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some(format!(
+        "{}\n{}\n{modified}",
+        executable.display(),
+        metadata.len()
+    ))
+}
+
+/// The identity the running gateway wrote at startup. Gateways from before
+/// this record existed have none, and are treated as a different build.
+fn recorded_identity() -> Option<String> {
+    std::fs::read_to_string(identity_path()).ok()
+}
+
+fn record_identity() {
+    if let Some(identity) = executable_identity()
+        && let Err(error) = std::fs::write(identity_path(), identity)
+    {
+        tracing::warn!(%error, "could not record the gateway executable");
+    }
 }
 
 pub async fn run() -> Result<()> {
@@ -195,6 +247,9 @@ async fn run_unix() -> Result<()> {
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         bail!("Luma gateway is already running");
     }
+    // Holding the lock makes this the gateway; record it before the socket
+    // answers so no client compares against a previous gateway's record.
+    record_identity();
 
     let socket = socket_path();
     if socket.exists() {
@@ -327,6 +382,7 @@ async fn run_tcp() -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", GATEWAY_PORT))
         .await
         .context("binding the local gateway port")?;
+    record_identity();
     // Claim the singleton endpoint before starting the supervisor. Otherwise
     // two simultaneous launches can both begin consuming queued tasks before
     // one of them loses the bind race.
