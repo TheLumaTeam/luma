@@ -4250,11 +4250,17 @@ fn same_workspace(left: Option<&str>, right: Option<&str>) -> bool {
     }
 }
 
-/// Whether a Teammate's auto mode covers this run. Only runs the user
-/// started: one another Teammate started carries a permission ceiling, and
-/// auto mode would clear its shell reads without the user.
+/// Whether a Teammate's auto mode covers this run: only one the user started
+/// directly. Runs from another Teammate (a message or a delegation), from a
+/// schedule or event trigger, or that a Teammate began on its own still ask,
+/// because their request may come from content the user never saw.
 pub fn auto_mode_applies(configuration: &AgentConfiguration, task: &TaskRecord) -> bool {
-    configuration.auto_mode && task.permission_ceiling.is_none()
+    configuration.auto_mode
+        && task.permission_ceiling.is_none()
+        && task.parent_task_id.is_none()
+        && task.schedule_id.is_none()
+        && task.origin_trigger_id.is_none()
+        && !task.is_teammate_initiated()
 }
 
 pub(crate) fn validate_workspace(path: &str, configuration: &AgentConfiguration) -> Result<()> {
@@ -4423,8 +4429,20 @@ mod tests {
             .unwrap();
         assert!(auto_mode_applies(&configuration, &task));
         assert!(!auto_mode_applies(&AgentConfiguration::default(), &task));
-        task.permission_ceiling = Some(PermissionProfile::default());
-        assert!(!auto_mode_applies(&configuration, &task));
+        let started_elsewhere: [fn(&mut TaskRecord); 5] = [
+            |task| task.permission_ceiling = Some(PermissionProfile::default()),
+            |task| task.parent_task_id = Some("task_parent".into()),
+            |task| task.schedule_id = Some("schedule_daily".into()),
+            |task| task.origin_trigger_id = Some("trigger_inbox".into()),
+            |task| task.checkpoint = Some(serde_json::json!({ "kind": TEAMMATE_MESSAGE_KIND })),
+        ];
+        for change in started_elsewhere {
+            let mut other = task.clone();
+            change(&mut other);
+            assert!(!auto_mode_applies(&configuration, &other), "{other:?}");
+        }
+        task.request = "still mine".into();
+        assert!(auto_mode_applies(&configuration, &task));
     }
 
     #[test]
