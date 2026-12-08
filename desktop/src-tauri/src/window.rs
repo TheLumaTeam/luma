@@ -33,19 +33,10 @@ pub fn may_navigate(url: &Url, dev_url: Option<&Url>) -> bool {
 /// does not accept.
 pub fn open_in_browser(target: &str) -> Result<(), String> {
     let url = external_url(target).ok_or_else(|| "Only web links can be opened.".to_string())?;
-    #[cfg(target_os = "macos")]
-    let mut command = std::process::Command::new("open");
-    // `explorer.exe <url>` hands the link to the default browser without a
-    // shell, so `&` and quotes in the URL stay literal.
-    #[cfg(target_os = "windows")]
-    let mut command = std::process::Command::new("explorer.exe");
-    #[cfg(target_os = "linux")]
-    let mut command = std::process::Command::new("xdg-open");
-    command
-        .arg(url.as_str())
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+    // The system's URL handler, without a shell or a program that parses its
+    // own arguments: ShellExecuteW on Windows (explorer.exe would read commas
+    // in a URL as its own switches), `open` on macOS, xdg-open on Linux.
+    tauri_plugin_opener::open_url(url.as_str(), None::<&str>).map_err(|error| error.to_string())
 }
 
 /// Decides one navigation of the main window: allowed links load in place,
