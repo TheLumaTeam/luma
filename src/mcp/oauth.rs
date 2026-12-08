@@ -153,33 +153,47 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-/// Whether a URL from server metadata is safe to contact or open: HTTPS, or
-/// plain HTTP only on this computer, with no credentials in it.
-fn is_web_url(url: &Url) -> bool {
+fn is_loopback(url: &Url) -> bool {
     let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
-    let loopback = matches!(host, "localhost" | "127.0.0.1" | "::1");
-    (url.scheme() == "https" || (url.scheme() == "http" && loopback))
-        && url.username().is_empty()
-        && url.password().is_none()
+    matches!(host, "localhost" | "127.0.0.1" | "::1")
 }
 
-fn web_url(value: &str, what: &str) -> Result<Url> {
+/// Whether a server's URL is on this computer. Only then may its sign-in
+/// metadata point at this computer too; a remote server must not be able to
+/// steer Luma at local services.
+fn is_local_server(server_url: &str) -> bool {
+    Url::parse(server_url).is_ok_and(|url| is_loopback(&url))
+}
+
+/// Whether a URL from server metadata is safe to contact or open: HTTPS to
+/// another computer, or anything on this computer when the MCP server itself
+/// is local (`local`), with no credentials in it.
+fn is_web_url(url: &Url, local: bool) -> bool {
+    let allowed = if is_loopback(url) {
+        local && matches!(url.scheme(), "http" | "https")
+    } else {
+        url.scheme() == "https"
+    };
+    allowed && url.username().is_empty() && url.password().is_none()
+}
+
+fn web_url(value: &str, what: &str, local: bool) -> Result<Url> {
     let url =
         Url::parse(value).with_context(|| format!("the server's {what} is not a valid URL"))?;
-    if !is_web_url(&url) {
-        bail!("the server's {what} must use HTTPS");
+    if !is_web_url(&url, local) {
+        bail!("the server's {what} must use HTTPS and must not point at this computer");
     }
     Ok(url)
 }
 
 /// For metadata: follows a few redirects, but only to safe URLs.
-fn http() -> Result<reqwest::Client> {
+fn http(local: bool) -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() >= 5 {
                 attempt.error("too many redirects")
-            } else if is_web_url(attempt.url()) {
+            } else if is_web_url(attempt.url(), local) {
                 attempt.follow()
             } else {
                 attempt.stop()
@@ -207,6 +221,12 @@ pub async fn access_token(server: &McpServerConfig) -> Result<Option<String>> {
     let Some(mut grant) = load_grant(&server.id)? else {
         return Ok(None);
     };
+    // A sign-in belongs to the server it was made for. If the server's URL
+    // has changed since, its token must not be sent to the new address.
+    if !grant_is_for(&grant, server) {
+        return Ok(None);
+    }
+    let local = is_local_server(&grant.resource);
     let expiring = grant
         .expires_at
         .is_some_and(|expires_at| expires_at - REFRESH_MARGIN_SECONDS <= now());
@@ -228,7 +248,7 @@ pub async fn access_token(server: &McpServerConfig) -> Result<Option<String>> {
     if let Some(secret) = &grant.client_secret {
         form.push(("client_secret", secret.clone()));
     }
-    let tokens = request_tokens(&grant.token_endpoint, &form)
+    let tokens = request_tokens(&grant.token_endpoint, &form, local)
         .await
         .with_context(|| {
             format!(
@@ -248,6 +268,15 @@ pub async fn access_token(server: &McpServerConfig) -> Result<Option<String>> {
     Ok(Some(grant.access_token))
 }
 
+fn grant_is_for(grant: &StoredGrant, server: &McpServerConfig) -> bool {
+    server.transport == super::McpTransport::Http
+        && server
+            .url
+            .as_deref()
+            .and_then(|url| canonical_resource(url).ok())
+            .is_some_and(|url| same_url(&url, &grant.resource))
+}
+
 /// Runs the whole sign-in: discovers the authorization server, registers
 /// Luma with it, opens the browser, waits for the redirect and saves the grant.
 pub async fn sign_in(
@@ -255,6 +284,14 @@ pub async fn sign_in(
     open: impl FnOnce(&str) -> Result<()>,
 ) -> Result<()> {
     let grant = authorize(server, open).await?;
+    // The user may have edited or removed the server while signing in.
+    let now = super::McpManager.get(&server.id)?;
+    if now.transport != server.transport || now.url != server.url {
+        bail!(
+            "'{}' changed while you were signing in. Sign in again.",
+            server.name
+        );
+    }
     save_grant(&server.id, &grant)
 }
 
@@ -267,12 +304,13 @@ async fn authorize(
         .as_deref()
         .ok_or_else(|| anyhow!("Only remote MCP servers can be signed in to"))?;
     let resource = canonical_resource(server_url)?;
-    let client = http()?;
+    let local = is_local_server(server_url);
+    let client = http(local)?;
 
     let challenge = probe(&client, server_url).await?;
     let (issuer, scopes) =
-        discover_resource(&client, server_url, &resource, challenge.as_ref()).await?;
-    let metadata = discover_auth_server(&client, &issuer).await?;
+        discover_resource(&client, server_url, &resource, challenge.as_ref(), local).await?;
+    let metadata = discover_auth_server(&client, &issuer, local).await?;
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
@@ -325,7 +363,7 @@ async fn authorize(
     if let Some(secret) = &client_secret {
         form.push(("client_secret", secret.clone()));
     }
-    let tokens = request_tokens(&metadata.token_endpoint, &form).await?;
+    let tokens = request_tokens(&metadata.token_endpoint, &form, local).await?;
     Ok(StoredGrant {
         resource,
         token_endpoint: metadata.token_endpoint,
@@ -481,8 +519,8 @@ fn auth_server_metadata_urls(issuer: &str) -> Result<Vec<String>> {
     })
 }
 
-async fn get_json(client: &reqwest::Client, url: &str) -> Result<Option<Value>> {
-    web_url(url, "sign-in metadata URL")?;
+async fn get_json(client: &reqwest::Client, url: &str, local: bool) -> Result<Option<Value>> {
+    web_url(url, "sign-in metadata URL", local)?;
     let response = client
         .get(url)
         .header(reqwest::header::ACCEPT, "application/json")
@@ -505,6 +543,7 @@ async fn discover_resource(
     server_url: &str,
     resource: &str,
     challenge: Option<&Challenge>,
+    local: bool,
 ) -> Result<(String, Option<String>)> {
     let mut candidates = Vec::new();
     if let Some(url) = challenge.and_then(|challenge| challenge.resource_metadata.clone()) {
@@ -512,7 +551,7 @@ async fn discover_resource(
     }
     candidates.extend(resource_metadata_urls(server_url)?);
     for url in candidates {
-        let Some(metadata) = get_json(client, &url).await? else {
+        let Some(metadata) = get_json(client, &url, local).await? else {
             continue;
         };
         let Some(issuer) = metadata
@@ -530,7 +569,7 @@ async fn discover_resource(
                 described.unwrap_or("no resource")
             );
         }
-        web_url(issuer, "authorization server")?;
+        web_url(issuer, "authorization server", local)?;
         let scopes = challenge
             .and_then(|challenge| challenge.scope.clone())
             .or_else(|| {
@@ -557,7 +596,7 @@ async fn discover_resource(
     ))
 }
 
-fn parse_auth_server(metadata: &Value, issuer: &str) -> Result<AuthServer> {
+fn parse_auth_server(metadata: &Value, issuer: &str, local: bool) -> Result<AuthServer> {
     let text = |key: &str| metadata.get(key).and_then(Value::as_str).map(str::to_owned);
     // RFC 8414: the metadata must be for the server it was fetched for.
     if !text("issuer").is_some_and(|found| same_url(&found, issuer)) {
@@ -569,7 +608,7 @@ fn parse_auth_server(metadata: &Value, issuer: &str) -> Result<AuthServer> {
         "registration_endpoint",
     ] {
         if let Some(url) = text(key) {
-            web_url(&url, &key.replace('_', " "))?;
+            web_url(&url, &key.replace('_', " "), local)?;
         }
     }
     let methods = metadata
@@ -590,10 +629,14 @@ fn parse_auth_server(metadata: &Value, issuer: &str) -> Result<AuthServer> {
     })
 }
 
-async fn discover_auth_server(client: &reqwest::Client, issuer: &str) -> Result<AuthServer> {
+async fn discover_auth_server(
+    client: &reqwest::Client,
+    issuer: &str,
+    local: bool,
+) -> Result<AuthServer> {
     for url in auth_server_metadata_urls(issuer)? {
-        if let Some(metadata) = get_json(client, &url).await? {
-            return parse_auth_server(&metadata, issuer);
+        if let Some(metadata) = get_json(client, &url, local).await? {
+            return parse_auth_server(&metadata, issuer, local);
         }
     }
     bail!("Couldn't find how to sign in to this server ({issuer} publishes no sign-in metadata)")
@@ -647,8 +690,12 @@ fn form_body(pairs: &[(&str, String)]) -> String {
     url.query().unwrap_or_default().to_owned()
 }
 
-async fn request_tokens(endpoint: &str, form: &[(&str, String)]) -> Result<TokenResponse> {
-    web_url(endpoint, "token endpoint")?;
+async fn request_tokens(
+    endpoint: &str,
+    form: &[(&str, String)],
+    local: bool,
+) -> Result<TokenResponse> {
+    web_url(endpoint, "token endpoint", local)?;
     let response = http_direct()?
         .post(endpoint)
         .header(
@@ -843,7 +890,7 @@ mod tests {
             "authorization_endpoint": "https://a/authorize",
             "token_endpoint": "https://a/token",
         });
-        assert!(parse_auth_server(&metadata, "https://a").is_err());
+        assert!(parse_auth_server(&metadata, "https://a", false).is_err());
         let metadata = serde_json::json!({
             "issuer": "https://a",
             "authorization_endpoint": "https://a/authorize",
@@ -852,7 +899,7 @@ mod tests {
             "code_challenge_methods_supported": ["S256"],
         });
         assert_eq!(
-            parse_auth_server(&metadata, "https://a/")
+            parse_auth_server(&metadata, "https://a/", false)
                 .unwrap()
                 .registration_endpoint
                 .as_deref(),
@@ -871,8 +918,8 @@ mod tests {
             })
         };
         let good = metadata("https://a", "https://a/authorize", "https://a/token");
-        assert!(parse_auth_server(&good, "https://a").is_ok());
-        assert!(parse_auth_server(&good, "https://evil").is_err());
+        assert!(parse_auth_server(&good, "https://a", false).is_ok());
+        assert!(parse_auth_server(&good, "https://evil", false).is_err());
         for (authorize, token) in [
             ("file:///etc/passwd", "https://a/token"),
             ("javascript:alert(1)", "https://a/token"),
@@ -881,7 +928,7 @@ mod tests {
         ] {
             let bad = metadata("https://a", authorize, token);
             assert!(
-                parse_auth_server(&bad, "https://a").is_err(),
+                parse_auth_server(&bad, "https://a", false).is_err(),
                 "{authorize} {token}"
             );
         }
@@ -891,7 +938,80 @@ mod tests {
             "http://127.0.0.1:9/authorize",
             "http://127.0.0.1:9/token",
         );
-        assert!(parse_auth_server(&local, "http://127.0.0.1:9").is_ok());
+        assert!(parse_auth_server(&local, "http://127.0.0.1:9", true).is_ok());
+    }
+
+    #[test]
+    fn a_remote_server_cannot_point_luma_at_this_computer() {
+        let local = metadata_for("http://127.0.0.1:9");
+        assert!(parse_auth_server(&local, "http://127.0.0.1:9", false).is_err());
+        let https_local = metadata_for("https://localhost");
+        assert!(parse_auth_server(&https_local, "https://localhost", false).is_err());
+        assert!(parse_auth_server(&https_local, "https://localhost", true).is_ok());
+        assert!(!is_web_url(
+            &Url::parse("http://127.0.0.1:8080/admin").unwrap(),
+            false
+        ));
+        assert!(is_web_url(
+            &Url::parse("https://auth.example.com/x").unwrap(),
+            false
+        ));
+        assert!(!is_web_url(
+            &Url::parse("http://auth.example.com/x").unwrap(),
+            true
+        ));
+        assert!(is_local_server("http://localhost:3000/mcp"));
+        assert!(!is_local_server("https://mcp.example.com/mcp"));
+    }
+
+    fn metadata_for(base: &str) -> Value {
+        serde_json::json!({
+            "issuer": base,
+            "authorization_endpoint": format!("{base}/authorize"),
+            "token_endpoint": format!("{base}/token"),
+            "code_challenge_methods_supported": ["S256"],
+        })
+    }
+
+    #[test]
+    fn a_sign_in_is_only_sent_to_the_server_it_was_made_for() {
+        let grant = StoredGrant {
+            resource: "https://mcp.example.com/mcp".into(),
+            token_endpoint: "https://auth.example.com/token".into(),
+            client_id: "luma".into(),
+            client_secret: None,
+            access_token: "secret".into(),
+            refresh_token: None,
+            expires_at: None,
+            scope: None,
+        };
+        let server = |url: &str| McpServerConfig {
+            id: "notes".into(),
+            name: "Notes".into(),
+            transport: super::super::McpTransport::Http,
+            url: Some(url.into()),
+            headers: Default::default(),
+            command: String::new(),
+            args: Vec::new(),
+            env: Default::default(),
+            enabled: true,
+            catalog_id: None,
+            oauth: true,
+            signed_in: false,
+        };
+        assert!(grant_is_for(&grant, &server("https://mcp.example.com/mcp")));
+        assert!(grant_is_for(
+            &grant,
+            &server("https://mcp.example.com/mcp#x")
+        ));
+        assert!(!grant_is_for(
+            &grant,
+            &server("https://attacker.example/mcp")
+        ));
+        assert!(!grant_is_for(
+            &grant,
+            &server("https://mcp.example.com/other")
+        ));
     }
 
     #[test]

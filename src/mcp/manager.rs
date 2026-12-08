@@ -268,8 +268,13 @@ impl McpManager {
         }
         server.oauth |= current.oauth;
         server.signed_in = false;
+        // A sign-in is for one address; a moved server must sign in again.
+        let moved = server.url != current.url || server.transport != current.transport;
         *current = server.clone();
         self.write(&servers)?;
+        if moved {
+            super::oauth::sign_out(&server.id)?;
+        }
         Ok(server.with_status())
     }
 
