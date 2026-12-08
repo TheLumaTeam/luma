@@ -12,7 +12,7 @@ function statusLine(agent: AgentRecord, presence?: AgentPresence): { text: strin
   if (presence?.state === "working") {
     return { text: presence.tool ? summarizeActivity([{ name: presence.tool }], true) : "Thinking…", tone: "live" };
   }
-  return { text: presence?.preview ?? agent.description ?? (agent.id === "agent_global" ? "Global teammate" : "Say hello"), tone: "quiet" };
+  return { text: presence?.preview ?? agent.description ?? "Say hello", tone: "quiet" };
 }
 
 /** The dot on the avatar. Same states and colours as the chat header pill. */
