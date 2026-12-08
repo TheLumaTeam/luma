@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { describeToolResult, type ResultSection } from "../utils/describeToolResult";
+import { useDeveloperMode } from "../utils/developerMode";
+import { friendlyToolLabel, parseToolInput } from "../utils/friendlyTool";
 import "./ToolCalls.css";
 
 export type ToolCallData = {
@@ -23,15 +25,6 @@ const BLOCK_THRESHOLD = 160;
 function humanize(key: string) {
   const text = key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").trim();
   return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
-function parseInput(input: string): Record<string, unknown> | null {
-  try {
-    const parsed: unknown = JSON.parse(input);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
-  } catch {
-    return null;
-  }
 }
 
 function text(value: unknown): string | null {
@@ -73,20 +66,6 @@ function genericFields(data: Record<string, unknown>, skip: string[] = []) {
 }
 
 /** Turns a raw tool name and JSON input into a readable verb, target and labelled fields. */
-/** Older and simpler tools take a bare string; give it the field the tool means. */
-function plainInputData(name: string, input: string): Record<string, unknown> | null {
-  const text = input.trim();
-  if (!text) return null;
-  switch (name) {
-    case "run_command": return { command: text };
-    case "read_file": case "list_directory": case "write_file": case "patch_file": case "find_files": return { path: text };
-    case "search_files": return { pattern: text };
-    case "web_search": return { query: text };
-    case "fetch_url": return { url: text };
-    default: return null;
-  }
-}
-
 export function describeTool(name: string, input: string): Description {
   const description = describeToolFields(name, input);
   // One field that the row already shows in full adds nothing.
@@ -97,7 +76,7 @@ export function describeTool(name: string, input: string): Description {
 }
 
 function describeToolFields(name: string, input: string): Description {
-  const data = parseInput(input) ?? plainInputData(name, input);
+  const data = parseToolInput(name, input);
   // MCP tools arrive as mcp__server__tool; show just the tool part.
   const fallbackVerb = humanize(name.replace(/^mcp__[^_]+(?:_[^_]+)*?__/, "").replace(/^mcp_/, ""));
   if (!data) return { verb: fallbackVerb, target: input ? shorten(input, 60) : "", fields: input ? [{ label: "Input", value: input, mono: true, block: true }] : [] };
@@ -206,6 +185,37 @@ function ResultSectionView({ section }: { section: ResultSection }) {
 }
 
 export function ToolCallRow({ tool }: { tool: ToolCallData }) {
+  const developer = useDeveloperMode();
+  return developer ? <DeveloperToolCallRow tool={tool} /> : <FriendlyToolCallRow tool={tool} />;
+}
+
+/** One plain sentence per step. Opens only when there's something said in words. */
+function FriendlyToolCallRow({ tool }: { tool: ToolCallData }) {
+  const [open, setOpen] = useState(false);
+  const label = friendlyToolLabel(tool.name, tool.input);
+  const finished = tool.finished ?? tool.durationMs !== undefined;
+  const result = useMemo(() => (finished ? describeToolResult(tool.name, tool.output, tool.error, tool.failed) : null), [finished, tool.name, tool.output, tool.error, tool.failed]);
+  const failed = Boolean(tool.failed) || result?.tone === "error";
+  const notes = [result?.hint, ...(result?.sections ?? []).flatMap((section) => section.kind === "message" ? [section.text] : [])].filter((note): note is string => Boolean(note));
+  const state = failed ? "failed" : finished ? "finished" : "running";
+
+  return <div className="luma-toolcall is-friendly" data-state={state} role="listitem" aria-label={`${label}, ${failed ? "didn't work" : finished ? "done" : "in progress"}`}>
+    <button type="button" className="luma-toolcall-head" aria-expanded={notes.length ? open : undefined} disabled={!notes.length} onClick={() => setOpen((value) => !value)}>
+      <span className="luma-toolcall-dot" aria-hidden="true" />
+      <span className="luma-toolcall-verb">{label}</span>
+      <span className="luma-toolcall-meta">
+        {failed ? <span className="luma-toolcall-failed">Didn't work</span> : !finished && <span>Working…</span>}
+      </span>
+      {notes.length > 0 && <svg className="luma-toolcall-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>}
+    </button>
+    {open && notes.length > 0 && <div className="luma-toolcall-body">
+      {notes.map((note, index) => <p key={index} className="luma-toolcall-message">{note}</p>)}
+    </div>}
+  </div>;
+}
+
+/** Everything: commands, paths, request fields, diffs and raw data. */
+function DeveloperToolCallRow({ tool }: { tool: ToolCallData }) {
   const [open, setOpen] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
   const description = describeTool(tool.name, tool.input);

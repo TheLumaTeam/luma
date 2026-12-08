@@ -15,6 +15,7 @@ import "./visual-polish.css";
 import "./settings-ide-polish.css";
 import "./teammates-polish.css";
 import "./refine.css";
+import "./system.css";
 
 class RendererErrorBoundary extends React.Component<React.PropsWithChildren, { error: Error | null }> {
   state = { error: null as Error | null };
