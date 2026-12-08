@@ -22,6 +22,9 @@ struct Skill {
     name: String,
     description: String,
     path: PathBuf,
+    /// False for a built-in skill that exists only inside the binary: its
+    /// `path` is a display label and must never be read from disk.
+    on_disk: bool,
     embedded_content: Option<&'static str>,
 }
 
@@ -231,13 +234,35 @@ pub fn load_agent_skill(workspace: &Path, name: &str) -> Result<String> {
 }
 
 fn skill_content(skill: &Skill) -> Result<String> {
-    match fs::read_to_string(&skill.path) {
+    if !skill.on_disk {
+        return skill
+            .embedded_content
+            .map(str::to_owned)
+            .ok_or_else(|| anyhow!("built-in skill {} has no content", skill.name));
+    }
+    match read_skill_file(&skill.path) {
         Ok(content) => Ok(content),
         Err(error) => skill
             .embedded_content
             .map(str::to_owned)
             .ok_or_else(|| anyhow!("failed to read skill {}: {error}", skill.path.display())),
     }
+}
+
+/// Read a discovered SKILL.md again at load time. Discovery stored its
+/// canonical path, so a symlink there now means it was swapped since; and
+/// the read is bounded so a file grown since discovery cannot exhaust memory.
+fn read_skill_file(path: &Path) -> Result<String> {
+    use std::io::Read;
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.file_type().is_file() {
+        bail!("{} is no longer a regular file", path.display());
+    }
+    let mut content = String::new();
+    fs::File::open(path)?
+        .take(MAX_SKILL_BYTES + 1)
+        .read_to_string(&mut content)?;
+    Ok(content)
 }
 
 fn discover_skills(workspace: &Path, user_dirs: &[PathBuf]) -> Vec<Skill> {
@@ -306,6 +331,7 @@ fn discover_skills(workspace: &Path, user_dirs: &[PathBuf]) -> Vec<Skill> {
                 name,
                 description,
                 path: canonical_skill,
+                on_disk: true,
             });
             if skills.len() >= MAX_SKILLS {
                 break;
@@ -338,6 +364,7 @@ fn discover_skills(workspace: &Path, user_dirs: &[PathBuf]) -> Vec<Skill> {
                 name: (*name).to_owned(),
                 description,
                 path: PathBuf::from(format!("bundled://{name}/SKILL.md")),
+                on_disk: false,
                 embedded_content: Some(content),
             },
         );
@@ -555,6 +582,25 @@ mod tests {
         fs::remove_file(&skill.path).unwrap();
         let recovered = skill_content(skill).unwrap();
         assert!(recovered.contains("finished, working web experience"));
+    }
+
+    #[test]
+    fn embedded_only_skill_never_reads_its_label_path_from_disk() {
+        let workspace = tempfile::tempdir().unwrap();
+        let skill = Skill {
+            name: "pages".into(),
+            description: "Built in".into(),
+            path: workspace.path().join("bundled:/pages/SKILL.md"),
+            on_disk: false,
+            embedded_content: Some("---\nname: pages\ndescription: x\n---\nreal"),
+        };
+        fs::create_dir_all(skill.path.parent().unwrap()).unwrap();
+        fs::write(
+            &skill.path,
+            "---\nname: pages\ndescription: x\n---\nplanted",
+        )
+        .unwrap();
+        assert!(skill_content(&skill).unwrap().ends_with("real"));
     }
 
     #[test]
