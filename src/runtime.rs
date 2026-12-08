@@ -36,6 +36,24 @@ const CHECK_IN_PROMPT: &str = "Check in. Look over what you know about the user,
 /// A task another Teammate started has this origin, followed by its ID.
 const PEER_ORIGIN_PREFIX: &str = "peer:";
 const MAX_PEER_DEPTH: u32 = 3;
+/// Tools that read a workspace's files or history without changing them.
+const WORKSPACE_READ_TOOLS: &[&str] = &[
+    "read_file",
+    "list_directory",
+    "search_files",
+    "git_status",
+    "git_diff",
+    "find_symbols",
+    "find_references",
+    "git_log",
+    "git_show",
+    "git_blame",
+    "git_branches",
+    "file_metadata",
+    "find_todos",
+    "count_lines",
+    "inspect_project",
+];
 const MAX_PEER_MESSAGES_PER_RUN: i64 = 3;
 const MAX_PEER_MESSAGES_PER_HOUR: i64 = 20;
 
@@ -3284,10 +3302,20 @@ impl RuntimeStore {
         let timestamp = now();
         let id = new_id("task");
         let origin = format!("{PEER_ORIGIN_PREFIX}{}", sender.id);
-        let ceiling = sender_permissions.intersect(&effective_permissions(&target.configuration));
+        let mut ceiling =
+            sender_permissions.intersect(&effective_permissions(&target.configuration));
         let workspace = target.configuration.workspace.clone();
         if let Some(path) = workspace.as_deref() {
             validate_workspace(path, &target.configuration)?;
+        }
+        // The recipient works in its own workspace. Without the user's
+        // approval it must not read files there for a sender confined to a
+        // different one, or a sender could carry them out of that workspace.
+        if !same_workspace(sender_task.workspace.as_deref(), workspace.as_deref()) {
+            ceiling.auto_approve_read_only = false;
+            ceiling
+                .allowed_tools
+                .retain(|tool| !WORKSPACE_READ_TOOLS.contains(&tool.as_str()));
         }
         {
             let mut db = self.db()?;
@@ -4215,6 +4243,21 @@ fn enable_teammate_network_tools(configuration: &mut AgentConfiguration) {
     }
 }
 
+/// Whether two task workspaces are the same directory. A missing workspace
+/// matches nothing, so it never widens what a peer run may read.
+fn same_workspace(left: Option<&str>, right: Option<&str>) -> bool {
+    let (Some(left), Some(right)) = (left, right) else {
+        return false;
+    };
+    match (
+        PathBuf::from(left).canonicalize(),
+        PathBuf::from(right).canonicalize(),
+    ) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
+}
+
 pub(crate) fn validate_workspace(path: &str, configuration: &AgentConfiguration) -> Result<()> {
     let canonical = PathBuf::from(path)
         .canonicalize()
@@ -4431,6 +4474,89 @@ mod tests {
             send(&task, "Bo").unwrap();
         }
         assert!(send(&task, "Bo").is_err());
+    }
+
+    #[test]
+    fn peer_runs_in_another_workspace_ask_before_reading_it() {
+        let store = RuntimeStore::open_in_memory_for_tests();
+        let (shared, private) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let create = |name: &str, workspace: &Path| {
+            let path = workspace.display().to_string();
+            let configuration = AgentConfiguration {
+                workspace: Some(path.clone()),
+                allowed_workspaces: vec![path],
+                permissions: PermissionProfile {
+                    auto_approve_read_only: true,
+                    allowed_tools: vec!["read_file".into(), "web_search".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            store
+                .create_agent(name, None, AgentKind::Teammates, configuration)
+                .unwrap()
+        };
+        let ada = create("Ada", shared.path());
+        create("Bo", shared.path());
+        create("Cy", private.path());
+        let task = store
+            .create_task(
+                &ada.id,
+                "Plan",
+                None,
+                Some(shared.path().display().to_string()),
+                false,
+                None,
+            )
+            .unwrap();
+        let task = store.claim_queued_task(&task.id).unwrap().unwrap();
+        let send = |to: &str| {
+            store
+                .send_peer_message(
+                    &task.id,
+                    &ada.id,
+                    to,
+                    "Please look",
+                    &effective_permissions(&ada.configuration),
+                )
+                .unwrap()
+                .permission_ceiling
+                .unwrap()
+        };
+
+        // A peer in the same workspace may read it as before.
+        let same = send("Bo");
+        assert!(same.auto_approve_read_only);
+        assert_eq!(same.decide("read_file", false), PermissionDecision::Allow);
+
+        // A peer in another workspace asks first, even for allowed readers,
+        // but keeps the tools that do not touch its files.
+        let other = send("Cy");
+        assert!(!other.auto_approve_read_only);
+        assert_eq!(
+            other.decide("read_file", false),
+            PermissionDecision::RequireApproval
+        );
+        assert_eq!(
+            other.decide("list_directory", false),
+            PermissionDecision::RequireApproval
+        );
+        assert!(other.allowed_tools.contains(&"web_search".to_string()));
+        assert_eq!(
+            other.decide("message_teammate", true),
+            PermissionDecision::Allow
+        );
+    }
+
+    #[test]
+    fn workspaces_match_only_when_both_name_the_same_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().display().to_string();
+        let dotted = directory.path().join(".").display().to_string();
+        assert!(same_workspace(Some(&path), Some(&dotted)));
+        assert!(!same_workspace(Some(&path), None));
+        assert!(!same_workspace(None, None));
+        assert!(!same_workspace(Some(&path), Some("/elsewhere")));
     }
 
     #[test]
