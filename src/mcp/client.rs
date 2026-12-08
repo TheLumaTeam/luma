@@ -199,6 +199,8 @@ struct McpHttpClient {
     client: reqwest::Client,
     server: McpServerConfig,
     session_id: Option<String>,
+    /// OAuth access token from a saved sign-in.
+    bearer: Option<String>,
 }
 
 #[derive(Debug)]
@@ -242,7 +244,16 @@ impl McpHttpClient {
             client,
             server,
             session_id: None,
+            bearer: None,
         })
+    }
+
+    /// A client that sends the saved sign-in, refreshed if it is about to expire.
+    async fn connect(server: McpServerConfig) -> Result<Self> {
+        let bearer = super::oauth::access_token(&server).await?;
+        let mut client = Self::new(server)?;
+        client.bearer = bearer;
+        Ok(client)
     }
 
     fn url(&self) -> Result<&str> {
@@ -291,6 +302,14 @@ impl McpHttpClient {
                 parsed_name,
                 reqwest::header::HeaderValue::from_str(&resolved)?,
             );
+        }
+        // A header the user set explicitly wins over the sign-in.
+        if let Some(token) = &self.bearer
+            && !headers.contains_key(reqwest::header::AUTHORIZATION)
+        {
+            let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))?;
+            value.set_sensitive(true);
+            headers.insert(reqwest::header::AUTHORIZATION, value);
         }
         Ok(headers)
     }
@@ -341,6 +360,15 @@ impl McpHttpClient {
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default()
             .to_ascii_lowercase();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            if self.bearer.is_some() {
+                bail!(
+                    "Your sign-in to '{}' is no longer accepted. Sign in again.",
+                    self.server.name
+                );
+            }
+            bail!("'{}' needs you to sign in.", self.server.name);
+        }
         if !status.is_success() {
             let mut response = response;
             let mut detail = Vec::new();
@@ -764,6 +792,8 @@ mod http_tests {
             env: BTreeMap::new(),
             enabled: true,
             catalog_id: None,
+            oauth: false,
+            signed_in: false,
         };
         server.headers.insert("X-Token".into(), "secret".into());
         let client = McpHttpClient::new(server.clone()).unwrap();
@@ -967,6 +997,8 @@ mod http_tests {
             env: BTreeMap::new(),
             enabled: true,
             catalog_id: None,
+            oauth: false,
+            signed_in: false,
         };
         server
             .headers
@@ -993,7 +1025,7 @@ pub fn discover_tools(server: &McpServerConfig) -> Result<Vec<McpToolDefinition>
         let server = server.clone();
         async move {
             if server.transport == McpTransport::Http {
-                let mut client = McpHttpClient::new(server)?;
+                let mut client = McpHttpClient::connect(server).await?;
                 let operation = match client.initialize().await {
                     Ok(()) => client.list_tools().await,
                     Err(error) => Err(error),
@@ -1014,7 +1046,7 @@ pub fn call_tool(server: &McpServerConfig, tool: &str, arguments: Value) -> Resu
     let tool = tool.to_owned();
     run_async(async move {
         if server.transport == McpTransport::Http {
-            let mut client = McpHttpClient::new(server)?;
+            let mut client = McpHttpClient::connect(server).await?;
             let operation = match client.initialize().await {
                 Ok(()) => client.call_tool(&tool, arguments).await,
                 Err(error) => Err(error),
@@ -1073,6 +1105,8 @@ done"#;
             env: BTreeMap::new(),
             enabled: false,
             catalog_id: None,
+            oauth: false,
+            signed_in: false,
         }
     }
 

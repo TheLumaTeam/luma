@@ -4,6 +4,7 @@
 pub mod catalog;
 mod client;
 mod manager;
+pub mod oauth;
 mod tool;
 
 pub use client::{McpToolDefinition, discover_tools};

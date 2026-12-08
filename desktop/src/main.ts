@@ -52,6 +52,8 @@ type PendingRequest = {
 // Provider calls (model discovery, connection tests) can legitimately take
 // longer than local runtime requests, especially for cold local models.
 const SLOW_PROVIDER_TIMEOUT_MS = 60_000;
+/** Core's own sign-in limit is five minutes; allow a little more for the reply. */
+const MCP_SIGN_IN_TIMEOUT_MS = 320_000;
 
 let mainWindow: BrowserWindow | null = null;
 let workspaceRoot = path.resolve(process.env.LUMA_WORKSPACE || process.cwd());
@@ -1489,6 +1491,17 @@ app.whenReady().then(async () => {
   handleIpc("luma:update-mcp", async (_event, server: McpServerConfig) => {
     const response = await requestLuma("mcp_saved", (request_id) => ({ type: "mcp_update", data: { request_id, server } }));
     if (response.type !== "mcp_saved") throw new Error("Unexpected response to mcp_update.");
+    return response.data.server;
+  });
+  handleIpc("luma:sign-in-mcp", async (_event, id: string) => {
+    // Waits for the user to finish in the browser; Core gives up after five minutes.
+    const response = await requestLuma("mcp_saved", (request_id) => ({ type: "mcp_sign_in", data: { request_id, id } }), MCP_SIGN_IN_TIMEOUT_MS);
+    if (response.type !== "mcp_saved") throw new Error("Unexpected response to mcp_sign_in.");
+    return response.data.server;
+  });
+  handleIpc("luma:sign-out-mcp", async (_event, id: string) => {
+    const response = await requestLuma("mcp_saved", (request_id) => ({ type: "mcp_sign_out", data: { request_id, id } }));
+    if (response.type !== "mcp_saved") throw new Error("Unexpected response to mcp_sign_out.");
     return response.data.server;
   });
   handleIpc("luma:remove-mcp", async (_event, id: string) => {

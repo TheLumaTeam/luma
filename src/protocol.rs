@@ -341,6 +341,16 @@ pub enum ClientMessage {
         request_id: String,
         id: String,
     },
+    /// Opens the browser to sign in to a remote MCP server and answers with
+    /// `mcp_saved` once the sign-in finishes, which may take minutes.
+    McpSignIn {
+        request_id: String,
+        id: String,
+    },
+    McpSignOut {
+        request_id: String,
+        id: String,
+    },
     ApprovalsList {
         request_id: String,
     },
@@ -491,6 +501,8 @@ impl ClientMessage {
             | Self::McpSetEnabled { request_id, .. }
             | Self::McpUpdate { request_id, .. }
             | Self::McpRemove { request_id, .. }
+            | Self::McpSignIn { request_id, .. }
+            | Self::McpSignOut { request_id, .. }
             | Self::ApprovalsList { request_id }
             | Self::ApprovalResolve { request_id, .. }
             | Self::MemoryList { request_id, .. }
@@ -595,6 +607,8 @@ impl ClientMessage {
             | Self::McpSetEnabled { .. }
             | Self::McpUpdate { .. }
             | Self::McpRemove { .. }
+            | Self::McpSignIn { .. }
+            | Self::McpSignOut { .. }
             | Self::ApprovalsList { .. }
             | Self::ApprovalResolve { .. }
             | Self::MemoryList { .. }
@@ -1173,10 +1187,20 @@ mod tests {
                     env: Default::default(),
                     enabled: true,
                     catalog_id: None,
+                    oauth: false,
+                    signed_in: false,
                 },
             },
             ClientMessage::McpRemove {
                 request_id: "mcp-remove".into(),
+                id: "hosted".into(),
+            },
+            ClientMessage::McpSignIn {
+                request_id: "mcp-sign-in".into(),
+                id: "hosted".into(),
+            },
+            ClientMessage::McpSignOut {
+                request_id: "mcp-sign-out".into(),
                 id: "hosted".into(),
             },
             ClientMessage::ScheduleSetEnabled {

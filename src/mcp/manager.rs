@@ -28,6 +28,25 @@ pub struct McpServerConfig {
     /// The MCP Store entry this server was installed from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog_id: Option<String>,
+    /// Remote server that signs users in with OAuth instead of a fixed header.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub oauth: bool,
+    /// Whether a sign-in is saved for it. Reported to clients, never stored.
+    #[serde(
+        default,
+        skip_deserializing,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub signed_in: bool,
+}
+
+impl McpServerConfig {
+    /// Fills in the sign-in status for a client.
+    pub fn with_status(mut self) -> Self {
+        self.signed_in =
+            self.transport == McpTransport::Http && super::oauth::is_signed_in(&self.id);
+        self
+    }
 }
 
 #[derive(Default)]
@@ -88,7 +107,33 @@ impl McpManager {
     }
 
     pub fn list(&self) -> Result<Vec<McpServerConfig>> {
-        self.read()
+        Ok(self
+            .read()?
+            .into_iter()
+            .map(McpServerConfig::with_status)
+            .collect())
+    }
+
+    pub fn get(&self, id: &str) -> Result<McpServerConfig> {
+        validate_server_id(id)?;
+        self.read()?
+            .into_iter()
+            .find(|server| server.id == id)
+            .map(McpServerConfig::with_status)
+            .ok_or_else(|| anyhow!("MCP server '{id}' is not registered"))
+    }
+
+    /// Marks a server as using OAuth once a sign-in to it has succeeded.
+    pub fn mark_oauth(&self, id: &str) -> Result<McpServerConfig> {
+        let mut servers = self.read()?;
+        let server = servers
+            .iter_mut()
+            .find(|server| server.id == id)
+            .ok_or_else(|| anyhow!("MCP server '{id}' is not registered"))?;
+        server.oauth = true;
+        let updated = server.clone();
+        self.write(&servers)?;
+        Ok(updated.with_status())
     }
 
     pub fn add(
@@ -122,6 +167,8 @@ impl McpManager {
             env,
             enabled: false,
             catalog_id: None,
+            oauth: false,
+            signed_in: false,
         };
         servers.push(server.clone());
         self.write(&servers)?;
@@ -152,6 +199,8 @@ impl McpManager {
             env: BTreeMap::new(),
             enabled: false,
             catalog_id: None,
+            oauth: false,
+            signed_in: false,
         };
         servers.push(server.clone());
         self.write(&servers)?;
@@ -168,7 +217,7 @@ impl McpManager {
         server.enabled = enabled;
         let updated = server.clone();
         self.write(&servers)?;
-        Ok(updated)
+        Ok(updated.with_status())
     }
 
     /// Checks a complete configuration without saving it.
@@ -204,7 +253,7 @@ impl McpManager {
         }
         servers.push(server.clone());
         self.write(&servers)?;
-        Ok(server)
+        Ok(server.with_status())
     }
 
     pub fn update(&self, mut server: McpServerConfig) -> Result<McpServerConfig> {
@@ -217,9 +266,11 @@ impl McpManager {
         if server.catalog_id.is_none() {
             server.catalog_id.clone_from(&current.catalog_id);
         }
+        server.oauth |= current.oauth;
+        server.signed_in = false;
         *current = server.clone();
         self.write(&servers)?;
-        Ok(server)
+        Ok(server.with_status())
     }
 
     pub fn remove(&self, id: &str) -> Result<bool> {
@@ -231,6 +282,10 @@ impl McpManager {
             return Ok(false);
         }
         self.write(&servers)?;
+        // A server added again later under the same ID must sign in afresh.
+        if let Err(error) = super::oauth::sign_out(id) {
+            tracing::warn!(server = %id, %error, "could not remove the saved MCP sign-in");
+        }
         Ok(true)
     }
 
@@ -321,7 +376,7 @@ fn validate_headers(headers: &BTreeMap<String, String>) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn set_private_permissions(path: &std::path::Path) -> Result<()> {
+pub(super) fn set_private_permissions(path: &std::path::Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     Ok(())
@@ -375,6 +430,6 @@ mod tests {
 }
 
 #[cfg(not(unix))]
-fn set_private_permissions(_path: &std::path::Path) -> Result<()> {
+pub(super) fn set_private_permissions(_path: &std::path::Path) -> Result<()> {
     Ok(())
 }

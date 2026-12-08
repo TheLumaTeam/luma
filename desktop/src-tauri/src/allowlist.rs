@@ -48,7 +48,9 @@ pub fn reply_for(message_type: &str) -> Option<(&'static str, Duration)> {
         | "mcp_add_stdio"
         | "mcp_add_http"
         | "mcp_set_enabled"
-        | "mcp_update" => "mcp_saved",
+        | "mcp_update"
+        | "mcp_sign_in"
+        | "mcp_sign_out" => "mcp_saved",
         "mcp_remove" => "mcp_deleted",
         "approvals_list" => "approvals",
         "approval_resolve" => "approval_resolved",
@@ -74,6 +76,8 @@ pub fn reply_for(message_type: &str) -> Option<(&'static str, Duration)> {
         "browser_release" | "browser_clear" => 30,
         // Core allows the download 15 seconds before using its saved copy.
         "mcp_catalog" => 25,
+        // The user signs in in the browser; Core gives up after five minutes.
+        "mcp_sign_in" => 320,
         // Provider calls can be slow, especially for cold local models.
         "get_models" | "set_model" | "set_session_model" => 60,
         _ => 10,

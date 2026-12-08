@@ -265,6 +265,15 @@ impl DesktopServer {
                 Ok(())
             }
 
+            // The user may take minutes in the browser.
+            ClientMessage::McpSignIn { request_id, id } => {
+                let replies = self.replies.0.clone();
+                tokio::spawn(async move {
+                    let _ = replies.send(mcp_sign_in_reply(request_id, id).await).await;
+                });
+                Ok(())
+            }
+
             ClientMessage::SetModel { request_id, model } => {
                 self.change_model(request_id, model, stdout).await
             }
@@ -774,6 +783,14 @@ impl DesktopServer {
                     request_id,
                     server: crate::mcp::McpManager.update(server)?,
                 },
+                ClientMessage::McpSignOut { request_id, id } => {
+                    crate::mcp::McpManager.get(&id)?;
+                    crate::mcp::oauth::sign_out(&id)?;
+                    ServerEvent::McpSaved {
+                        request_id,
+                        server: crate::mcp::McpManager.get(&id)?,
+                    }
+                }
                 ClientMessage::McpRemove { request_id, id } => ServerEvent::McpDeleted {
                     request_id,
                     deleted: crate::mcp::McpManager.remove(&id)?,
@@ -920,6 +937,7 @@ impl DesktopServer {
                             "schedules".into(),
                             "event_triggers".into(),
                             "mcp_catalog".into(),
+                            "mcp_oauth".into(),
                             "conversation_threads".into(),
                             "event_replay".into(),
                             "permission_profiles".into(),
@@ -1498,6 +1516,26 @@ impl DesktopServer {
     }
 }
 
+async fn mcp_sign_in_reply(request_id: String, id: String) -> ServerEvent {
+    let result = async {
+        let server = crate::mcp::McpManager.get(&id)?;
+        if server.transport != crate::mcp::McpTransport::Http {
+            anyhow::bail!("Only remote MCP servers can be signed in to");
+        }
+        crate::mcp::oauth::sign_in(&server, crate::mcp::oauth::open_in_browser).await?;
+        crate::mcp::McpManager.mark_oauth(&id)
+    }
+    .await;
+    match result {
+        Ok(server) => ServerEvent::McpSaved { request_id, server },
+        Err(error) => ServerEvent::Error {
+            request_id: Some(request_id),
+            message: format!("{error:#}"),
+            category: ErrorCategory::Transient,
+        },
+    }
+}
+
 async fn mcp_catalog_reply(request_id: String) -> ServerEvent {
     match crate::mcp::catalog::load().await {
         Ok(catalog) => ServerEvent::McpCatalogResult {
@@ -1529,6 +1567,7 @@ fn is_runtime_message(message: &ClientMessage) -> bool {
             | ClientMessage::McpSetEnabled { .. }
             | ClientMessage::McpUpdate { .. }
             | ClientMessage::McpRemove { .. }
+            | ClientMessage::McpSignOut { .. }
             | ClientMessage::AgentCreate { .. }
             | ClientMessage::AgentDelete { .. }
             | ClientMessage::AgentUpdate { .. }

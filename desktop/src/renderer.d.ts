@@ -75,6 +75,9 @@ declare global {
       setMcpEnabled(id: string, enabled: boolean): Promise<McpServerConfig>;
       updateMcp(server: McpServerConfig): Promise<McpServerConfig>;
       removeMcp(id: string): Promise<boolean>;
+      /** Opens the browser to sign in; resolves once the user finishes. */
+      signInMcp(id: string): Promise<McpServerConfig>;
+      signOutMcp(id: string): Promise<McpServerConfig>;
       getApprovals(): Promise<ApprovalRecord[]>;
       resolveApproval(id: string, allowed: boolean): Promise<ApprovalRecord>;
       getMemory(scope: MemoryScope, scopeId: string): Promise<MemoryEntry[]>;

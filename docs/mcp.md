@@ -88,9 +88,38 @@ shell history. `--input KEY=VALUE` passes a value directly.
 - Values you enter are saved in Luma's MCP registry (`mcp/servers.json`,
   readable only by you on macOS and Linux). A few vendors put the key in the
   server URL, so it shows wherever the URL does.
-- **OAuth sign-in is not supported yet.** Servers that only offer OAuth are
-  listed but cannot be installed.
+- Remote servers that use OAuth install turned off, then open your browser to
+  sign in. Local (stdio) servers that need OAuth are listed but can't be
+  installed.
 - Luma downloads the catalog only when you browse it, and keeps a copy for when
   you are offline. Installing uses that copy, so you get what you reviewed.
 - `LUMA_MCP_CATALOG` points Luma at another catalog (a file path or HTTPS URL).
   Luma shows the source whenever it is not the default one.
+
+## Signing in with OAuth
+
+Remote (HTTP) servers that use OAuth sign in through your browser. In the
+desktop app, choose **Sign in** next to the server under **Settings →
+Extensions**, or in the MCP Store. From a terminal:
+
+```sh
+luma mcp login notion
+luma mcp logout notion
+```
+
+Luma follows the MCP authorization spec. It reads the server's protected
+resource metadata (RFC 9728) and the authorization server's metadata (RFC 8414
+or OpenID Connect discovery). It registers itself with dynamic client
+registration (RFC 7591), signs in with PKCE (S256) on a `127.0.0.1` redirect,
+and asks for a token bound to that server with the `resource` parameter
+(RFC 8707).
+
+- The sign-in is saved in `mcp/oauth/<id>.json`, readable only by you on macOS
+  and Linux. Luma refreshes it shortly before it expires. If the refresh fails,
+  sign in again.
+- An `Authorization` header you set yourself always wins over the sign-in.
+- Removing a server also removes its saved sign-in.
+- The authorization server must support PKCE with S256 and dynamic client
+  registration. For one that doesn't, set an access token as an
+  `Authorization` header instead.
+- Luma waits up to five minutes for you to finish in the browser.

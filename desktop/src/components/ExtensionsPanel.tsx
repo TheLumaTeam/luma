@@ -338,7 +338,14 @@ export default function ExtensionsPanel() {
                       {server.transport === "http" ? server.url : `${server.command} ${server.args.join(" ")}`}
                     </span></div>
                     <span className={`extensions-status ${server.enabled ? "is-enabled" : "is-disabled"}`}>{server.enabled ? "Enabled" : "Disabled"}</span>
+                    {server.signed_in ? <span className="extensions-status is-enabled">Signed in</span>
+                      : server.oauth && <span className="extensions-status is-disabled">Not signed in</span>}
                     <div className="extensions-row-actions">
+                      {server.transport === "http" && (server.signed_in
+                        ? <button type="button" disabled={busy} onClick={() => void run(() => window.luma.signOutMcp(server.id))} className="luma-btn-secondary">Sign out</button>
+                        // A fixed Authorization header already signs requests.
+                        : !Object.keys(server.headers).some((name) => name.toLowerCase() === "authorization") &&
+                          <button type="button" disabled={busy} onClick={() => void run(() => window.luma.signInMcp(server.id))} className="luma-btn-secondary" title="Opens your browser to sign in">Sign in</button>)}
                       <button type="button" disabled={busy} onClick={() => void run(() => window.luma.setMcpEnabled(server.id, !server.enabled))} className="luma-btn-secondary">{server.enabled ? "Disable" : "Enable"}</button>
                       <button type="button" disabled={busy} onClick={() => editServer(server)} className="luma-btn-secondary">Edit</button>
                       <button type="button" disabled={busy} onClick={() => { void confirmAction(`Remove MCP server ${server.name}?`, { confirmLabel: "Remove", danger: true }).then((confirmed) => { if (confirmed) void run(() => window.luma.removeMcp(server.id)); }); }} className="luma-btn-ghost extensions-danger">Remove</button>
