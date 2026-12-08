@@ -36,24 +36,10 @@ const CHECK_IN_PROMPT: &str = "Check in. Look over what you know about the user,
 /// A task another Teammate started has this origin, followed by its ID.
 const PEER_ORIGIN_PREFIX: &str = "peer:";
 const MAX_PEER_DEPTH: u32 = 3;
-/// Tools that read a workspace's files or history without changing them.
-const WORKSPACE_READ_TOOLS: &[&str] = &[
-    "read_file",
-    "list_directory",
-    "search_files",
-    "git_status",
-    "git_diff",
-    "find_symbols",
-    "find_references",
-    "git_log",
-    "git_show",
-    "git_blame",
-    "git_branches",
-    "file_metadata",
-    "find_todos",
-    "count_lines",
-    "inspect_project",
-];
+/// The only explicitly allowed tools a peer run keeps in a workspace other
+/// than its sender's: they reach the web, never the workspace. Memory and
+/// messaging tools are always allowed and need no entry.
+const WORKSPACE_FREE_TOOLS: &[&str] = &["web_search", "fetch_url"];
 const MAX_PEER_MESSAGES_PER_RUN: i64 = 3;
 const MAX_PEER_MESSAGES_PER_HOUR: i64 = 20;
 
@@ -3309,13 +3295,15 @@ impl RuntimeStore {
             validate_workspace(path, &target.configuration)?;
         }
         // The recipient works in its own workspace. Without the user's
-        // approval it must not read files there for a sender confined to a
-        // different one, or a sender could carry them out of that workspace.
+        // approval it must not use it for a sender confined to a different
+        // one, or a sender could carry its files out. Deny by default: keep
+        // only tools that cannot touch a workspace, so every other tool
+        // (built-in, plugin or MCP) asks the user.
         if !same_workspace(sender_task.workspace.as_deref(), workspace.as_deref()) {
             ceiling.auto_approve_read_only = false;
             ceiling
                 .allowed_tools
-                .retain(|tool| !WORKSPACE_READ_TOOLS.contains(&tool.as_str()));
+                .retain(|tool| WORKSPACE_FREE_TOOLS.contains(&tool.as_str()));
         }
         {
             let mut db = self.db()?;
@@ -4487,7 +4475,12 @@ mod tests {
                 allowed_workspaces: vec![path],
                 permissions: PermissionProfile {
                     auto_approve_read_only: true,
-                    allowed_tools: vec!["read_file".into(), "web_search".into()],
+                    allowed_tools: vec![
+                        "read_file".into(),
+                        "run_command".into(),
+                        "mcp__files__read".into(),
+                        "web_search".into(),
+                    ],
                     ..Default::default()
                 },
                 ..Default::default()
@@ -4541,7 +4534,15 @@ mod tests {
             other.decide("list_directory", false),
             PermissionDecision::RequireApproval
         );
-        assert!(other.allowed_tools.contains(&"web_search".to_string()));
+        for tool in ["run_command", "mcp__files__read", "load_skill"] {
+            assert_eq!(
+                other.decide(tool, false),
+                PermissionDecision::RequireApproval,
+                "{tool}"
+            );
+        }
+        assert_eq!(other.allowed_tools, ["fetch_url", "web_search"]);
+        assert_eq!(same.decide("run_command", false), PermissionDecision::Allow);
         assert_eq!(
             other.decide("message_teammate", true),
             PermissionDecision::Allow
