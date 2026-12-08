@@ -53,7 +53,7 @@ impl RequestCancellation {
             .clone()
     }
 
-    fn reset(&self) {
+    pub(crate) fn reset(&self) {
         *self
             .current
             .lock()

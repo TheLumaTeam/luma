@@ -1,10 +1,19 @@
 import { Box, Text, useInput } from "ink";
-import type { DOMElement } from "ink";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 
 import type { Message } from "../state";
 import { theme } from "../theme";
-import { useTerminalMouse } from "../hooks/useTerminalMouse";
+import { isTerminalControlInput } from "../hooks/isTerminalControlInput";
+import { ChoiceList } from "./ui/ChoiceList";
+import { KeyHints } from "./ui/KeyHints";
+import { SearchLine } from "./ui/SearchLine";
+import { safeText } from "./ui/layout";
+
+const speaker: Partial<Record<Message["role"], string>> = {
+  user: "you",
+  assistant: "reply",
+  preview: "edit",
+};
 
 export function ConversationSearch({
   messages,
@@ -17,9 +26,6 @@ export function ConversationSearch({
 }) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
-  const rootElement = useRef<DOMElement>(null);
-  const resultElements = useRef<Array<DOMElement | null>>([]);
-  const closeElement = useRef<DOMElement>(null);
   const results = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
     if (!needle) return [];
@@ -32,40 +38,13 @@ export function ConversationSearch({
     );
   }, [messages, query]);
 
-  const start = Math.max(0, Math.min(selected - 3, results.length - 7));
-  useTerminalMouse(rootElement, (event, contains) => {
-    if (event.action === "wheel" && contains(rootElement.current)) {
-      setSelected((value) => Math.max(0, Math.min(results.length - 1, value + (event.wheelDirection === "down" ? 1 : -1) * 3)));
-      return;
-    }
-    if (event.action !== "press" || event.button !== 0) return;
-    if (contains(closeElement.current)) { onClose(); return; }
-    const row = resultElements.current.findIndex((element) => contains(element));
-    if (row >= 0) {
-      const result = results[start + row];
-      setSelected(start + row);
-      if (result) onSelect(result.index);
-    }
-  });
-
   useInput((input, key) => {
+    if (isTerminalControlInput(input)) return;
     if (key.escape) {
       onClose();
       return;
     }
-    if (key.upArrow) {
-      setSelected((value) => Math.max(0, value - 1));
-      return;
-    }
-    if (key.downArrow) {
-      setSelected((value) => Math.min(results.length - 1, value + 1));
-      return;
-    }
-    if (key.return) {
-      const result = results[selected];
-      if (result) onSelect(result.index);
-      return;
-    }
+    if (key.upArrow || key.downArrow || key.return || key.tab) return;
     if (key.backspace || key.delete) {
       setQuery((value) => value.slice(0, -1));
       setSelected(0);
@@ -77,55 +56,38 @@ export function ConversationSearch({
     }
   });
 
+  const count = `${results.length} ${results.length === 1 ? "result" : "results"}`;
+
   return (
-    <Box
-      ref={rootElement}
-      flexDirection="column"
-      borderStyle="round"
-      borderColor={theme.brand}
-      paddingX={1}
-      paddingY={1}
-      marginY={1}
-    >
-      <Box justifyContent="space-between">
-        <Text bold color={theme.text}>
-          Search conversation
-        </Text>
-        <Box ref={closeElement}><Text color={theme.chrome}>[ × close ]</Text></Box>
-      </Box>
-      <Text color={theme.brand}>
-        ⌕ {query || "Search messages and tool output…"}
-      </Text>
+    <Box flexDirection="column">
+      <SearchLine value={query} placeholder="Search this conversation" />
       <Box flexDirection="column" marginTop={1}>
-        {results
-          .slice(start, start + 7)
-          .map((result, index) => {
-            const absolute =
-              Math.max(0, Math.min(selected - 3, results.length - 7)) + index;
-            const preview = result.message.content.replace(/\s+/g, " ").trim();
-            return (
-              <Box key={result.message.id} ref={(element) => { resultElements.current[index] = element; }}>
-              <Text
-                color={absolute === selected ? theme.brand : theme.text}
-                bold={absolute === selected}
-              >
-                {absolute === selected ? "› " : "  "}
-                {result.message.role.padEnd(9)}
-                {preview.slice(0, 100)}
-                {preview.length > 100 ? "…" : ""}
-              </Text>
-              </Box>
-            );
-          })}
-        {query.trim() && results.length === 0 ? (
-          <Text color={theme.muted}>No matching messages.</Text>
-        ) : null}
-        {results.length > 0 ? (
-          <Text color={theme.chrome}>
-            {results.length} result{results.length === 1 ? "" : "s"} ·{" "}
-            {selected + 1} selected
-          </Text>
-        ) : null}
+        {!query.trim() ? (
+          <Text color={theme.dim}>Type to search messages and tool output.</Text>
+        ) : results.length === 0 ? (
+          <Text color={theme.dim}>No message matches. Try fewer words.</Text>
+        ) : (
+          <ChoiceList
+            items={results.map(({ message }) => ({
+              id: message.id,
+              label: safeText(message.content).replace(/\s+/g, " ").trim(),
+              right: speaker[message.role],
+            }))}
+            index={selected}
+            onIndexChange={setSelected}
+            onActivate={(id) => {
+              const result = results.find((item) => item.message.id === id);
+              if (result) onSelect(result.index);
+            }}
+            active
+          />
+        )}
+      </Box>
+      <Box marginTop={1}>
+        <KeyHints
+          hints={[...(results.length ? [count] : []), "↑↓ move", "enter jump", "or click"]}
+          close={{ label: "esc close", onClose }}
+        />
       </Box>
     </Box>
   );
