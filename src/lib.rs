@@ -18,6 +18,7 @@ pub mod lease;
 pub mod logging;
 pub mod mcp;
 pub mod model;
+pub mod model_cache;
 pub mod plugins;
 pub mod pricing;
 pub mod protocol;

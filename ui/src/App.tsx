@@ -635,6 +635,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                   models={state.modelPicker.models}
                   stage={state.modelPicker.stage}
                   loading={state.modelPicker.loading}
+                  refreshing={state.modelPicker.refreshing}
                   error={state.modelPicker.error}
                   onSelectProvider={selectProvider}
                   onChooseModel={chooseModel}

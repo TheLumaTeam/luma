@@ -21,6 +21,11 @@ export function useSession(initialSetup = false) {
   const [state, setState] = useState<UiState>(initialState);
   const pendingModel = useRef<{ provider: string; model: string } | null>(null);
   const commandIdRef = useRef<string | null>(null);
+  const modelCacheSupported = useRef(false);
+  const modelRequests = useRef<{ cached: string | null; fresh: string | null }>({
+    cached: null,
+    fresh: null,
+  });
   /** Background git checks, whose failures must not reach the transcript. */
   const gitPolls = useRef(new Set<string>());
   /** A request answered before the core said it had heard. */
@@ -197,6 +202,7 @@ export function useSession(initialSetup = false) {
   function handleEvent(event: ServerEvent) {
     switch (event.type) {
       case "ready":
+        modelCacheSupported.current = event.data.features?.includes("model_cache") ?? false;
         setState((current) => ({
           ...current,
           connection: "connected",
@@ -397,7 +403,14 @@ export function useSession(initialSetup = false) {
         );
         break;
 
-      case "models":
+      case "models": {
+        const fromCache = event.data.request_id === modelRequests.current.cached;
+        const fresh = event.data.request_id === modelRequests.current.fresh;
+        // Replies for a provider the user has moved away from are dropped,
+        // and an empty saved list keeps the picker waiting for the provider.
+        if (!fromCache && !fresh) break;
+        if (fromCache && event.data.models.length === 0) break;
+        if (fresh) modelRequests.current = { cached: null, fresh: null };
         setState((current) =>
           current.modelPicker
             ? {
@@ -407,11 +420,13 @@ export function useSession(initialSetup = false) {
                   models: event.data.models,
                   stage: "models",
                   loading: false,
+                  refreshing: fromCache,
                 },
               }
             : current,
         );
         break;
+      }
 
       case "setup_config":
         setState((current) =>
@@ -470,6 +485,7 @@ export function useSession(initialSetup = false) {
                   ? "models"
                   : current.modelPicker.stage,
                 loading: false,
+                refreshing: false,
                 error: event.data.message,
               }
             : null,
@@ -490,6 +506,7 @@ export function useSession(initialSetup = false) {
         selectedApiKey: null,
         config: null,
         loading: true,
+        refreshing: false,
         error: null,
       },
     }));
@@ -830,7 +847,9 @@ export function useSession(initialSetup = false) {
                 ...current.modelPicker,
                 selectedProvider: provider,
                 selectedApiKey: apiKey ?? null,
+                models: [],
                 loading: true,
+                refreshing: false,
                 error: null,
               },
             }
@@ -841,19 +860,29 @@ export function useSession(initialSetup = false) {
       const savedProvider = currentConfig?.providers?.find(
         (item) => item.id === provider.id,
       );
+      const request = {
+        provider,
+        api_key:
+          apiKey ??
+          currentConfig?.provider_api_keys?.[provider.id] ??
+          (sameProvider ? (currentConfig?.model.api_key ?? null) : null),
+        endpoint: sameProvider
+          ? (currentConfig?.model.endpoint ?? provider.endpoint)
+          : (savedProvider?.endpoint ?? provider.endpoint),
+      };
+      const cached = modelCacheSupported.current ? crypto.randomUUID() : null;
+      const fresh = crypto.randomUUID();
+      modelRequests.current = { cached, fresh };
+      // Saved models show at once; the provider's reply adds any new ones.
+      if (cached) {
+        client.send({
+          type: "get_models",
+          data: { request_id: cached, ...request, cached: true },
+        });
+      }
       client.send({
         type: "get_models",
-        data: {
-          request_id: crypto.randomUUID(),
-          provider,
-          api_key:
-            apiKey ??
-            currentConfig?.provider_api_keys?.[provider.id] ??
-            (sameProvider ? (currentConfig?.model.api_key ?? null) : null),
-          endpoint: sameProvider
-            ? (currentConfig?.model.endpoint ?? provider.endpoint)
-            : (savedProvider?.endpoint ?? provider.endpoint),
-        },
+        data: { request_id: fresh, ...request },
       });
     },
     chooseModel(

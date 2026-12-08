@@ -17,6 +17,7 @@ type Props = {
   models: SupportedModel[];
   stage: "providers" | "models";
   loading: boolean;
+  refreshing?: boolean;
   error: string | null;
   savedApiKeys?: Record<string, string>;
   onSelectProvider: (provider: SupportedProvider, apiKey?: string) => void;
@@ -37,6 +38,7 @@ export function ModelPicker({
   models,
   stage,
   loading,
+  refreshing = false,
   error,
   savedApiKeys = {},
   scope,
@@ -289,20 +291,27 @@ export function ModelPicker({
     <Box ref={rootElement} flexDirection="column">
       <SearchLine value={search} placeholder={placeholder} />
       <Box flexDirection="column" marginTop={1}>
-        {loading ? (
-          <Text color={theme.dim}>Loading…</Text>
-        ) : (
-          <>
-            {notice ? <Text color={theme.dim}>{notice}</Text> : null}
-            <ChoiceList
-              items={entries}
-              index={index}
-              onIndexChange={setIndex}
-              onActivate={activateEntry}
-              active
-            />
-          </>
-        )}
+        {notice && !loading ? <Text color={theme.dim}>{notice}</Text> : null}
+        {/* The list stays in place while loading, and the status line always
+            holds its row, so the picker keeps its size. */}
+        <ChoiceList
+          items={entries}
+          index={index}
+          onIndexChange={setIndex}
+          onActivate={activateEntry}
+          active
+        />
+        <Text color={theme.dim}>
+          {loading
+            ? stage === "providers" && providers.length === 0
+              ? "Loading providers…"
+              : stage === "providers"
+                ? "Loading models…"
+                : "Loading…"
+            : refreshing
+              ? "Checking the provider for new models…"
+              : " "}
+        </Text>
         {error ? <Text color={theme.rem}>{error}</Text> : null}
       </Box>
       <Box marginTop={1}>

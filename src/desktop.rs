@@ -116,6 +116,7 @@ impl DesktopServer {
                     "persistent_gateway".into(),
                     "core_command_registry".into(),
                     "manual_context_compaction".into(),
+                    "model_cache".into(),
                 ],
             },
         )
@@ -932,6 +933,7 @@ impl DesktopServer {
                             "agent_presence".into(),
                             "lead_check_in".into(),
                             "group_chats".into(),
+                            "model_cache".into(),
                             "teammate_browser".into(),
                             "teammate_welcome".into(),
                             "agent_evaluation".into(),
@@ -1952,7 +1954,18 @@ where
             provider,
             api_key,
             endpoint,
+            cached,
         } => {
+            let cache = crate::model_cache::cache_path();
+            let cache_endpoint = endpoint
+                .clone()
+                .unwrap_or_else(|| provider.endpoint.clone());
+            if cached {
+                let models = crate::model_cache::cached(&cache, &provider.id, &cache_endpoint);
+                write_event(stdout, ServerEvent::Models { request_id, models }).await?;
+                return Ok(());
+            }
+
             let request = ModelRequest {
                 provider: provider.clone(),
                 api_key,
@@ -1960,7 +1973,20 @@ where
             };
 
             match provider_for(&provider).list_models(&request).await {
-                Ok(models) => {
+                Ok(fresh) => {
+                    let models = crate::model_cache::record(
+                        &cache,
+                        &provider.id,
+                        &cache_endpoint,
+                        fresh.clone(),
+                    )
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(%error, "could not save the model cache");
+                        crate::model_cache::merge(
+                            fresh,
+                            crate::model_cache::cached(&cache, &provider.id, &cache_endpoint),
+                        )
+                    });
                     write_event(stdout, ServerEvent::Models { request_id, models }).await?;
                 }
 

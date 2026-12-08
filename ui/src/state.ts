@@ -102,6 +102,8 @@ export interface UiState {
     selectedApiKey: string | null;
     config: import("./protocol").AppConfig | null;
     loading: boolean;
+    /** Saved models are shown while the provider is asked for new ones. */
+    refreshing: boolean;
     error: string | null;
   } | null;
 }

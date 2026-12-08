@@ -96,6 +96,11 @@ pub enum ClientMessage {
         provider: SupportedProvider,
         api_key: Option<String>,
         endpoint: Option<String>,
+        /// Answer from the saved list without asking the provider. Without
+        /// it, the provider is asked and any new models are added to the
+        /// saved list. Advertised as the `model_cache` capability.
+        #[serde(default)]
+        cached: bool,
     },
 
     TestProvider {
