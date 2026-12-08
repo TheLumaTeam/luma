@@ -64,10 +64,15 @@ Write-Checksum (Join-Path $Broken $Asset)
 # --- Release downloads come from the fixtures; everything else is real ---
 # Global, because $script: would mean the installer's scope when it calls these.
 $global:LumaTestBundles = $Good
+$global:LumaTestWebView2Downloads = 0
 function global:Invoke-WebRequest {
     param($Uri, $OutFile, $Headers)
     if ("$Uri" -like "*/releases/download/*") {
         Copy-Item -LiteralPath (Join-Path $global:LumaTestBundles ("$Uri".Split('/')[-1])) -Destination $OutFile
+    } elseif ("$Uri" -like "https://go.microsoft.com/*") {
+        # Stands in for the WebView2 bootstrapper, unsigned so it never runs.
+        $global:LumaTestWebView2Downloads += 1
+        "not signed" | Set-Content -Encoding ASCII $OutFile
     } else {
         Microsoft.PowerShell.Utility\Invoke-WebRequest -Uri $Uri -OutFile $OutFile -Headers $Headers -UseBasicParsing
     }
@@ -111,6 +116,17 @@ try {
     & (Join-Path $LumaHome "bin\luma-core.exe") doctor
     Assert ($LASTEXITCODE -eq 0) "doctor found problems in a fresh installation"
 
+    # --- A missing WebView2 is installed only from a Microsoft-signed file; ---
+    # --- when that fails the install still succeeds and says what to do ---
+    $DownloadsBefore = $global:LumaTestWebView2Downloads
+    $env:LUMA_TEST_WEBVIEW2_MISSING = "1"
+    $Output = & $Installer *>&1 | Out-String
+    $env:LUMA_TEST_WEBVIEW2_MISSING = $null
+    Assert ($global:LumaTestWebView2Downloads -eq $DownloadsBefore + 1) "the WebView2 installer was not downloaded"
+    Assert ($Output -match "needs Microsoft Edge WebView2") "the installer did not say WebView2 is needed"
+    Assert ($Output -match "not signed by Microsoft") "an unsigned WebView2 installer was not refused"
+    Assert-Installed "after WebView2 could not be installed"
+
     # --- A failed upgrade restores the previous installation ---
     $Sentinel = Join-Path $LumaHome "lib\old-version"
     "old" | Set-Content $Sentinel
@@ -152,5 +168,6 @@ try {
 }
 finally {
     Remove-Item Function:\Invoke-WebRequest, Function:\Invoke-RestMethod -ErrorAction SilentlyContinue
-    Remove-Variable -Name LumaTestBundles -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name LumaTestBundles, LumaTestWebView2Downloads -Scope Global -ErrorAction SilentlyContinue
+    $env:LUMA_TEST_WEBVIEW2_MISSING = $null
 }

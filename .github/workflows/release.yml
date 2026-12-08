@@ -38,9 +38,9 @@ jobs:
             runner: ubuntu-22.04
           - target: x86_64-pc-windows-msvc
             # windows-latest currently ships Visual Studio 18, which the
-            # Electron-bundled node-gyp does not recognize yet. Keep the
-            # native node-pty rebuild on the VS 2022 image until it supports
-            # that toolchain version.
+            # Electron-bundled node-gyp does not recognize yet. `npm ci` in
+            # desktop/ still rebuilds node-pty while Electron remains a
+            # dependency, so keep the VS 2022 image until it is removed.
             runner: windows-2022
     runs-on: ${{ matrix.runner }}
     steps:
@@ -81,16 +81,23 @@ jobs:
       - name: Build Luma Core
         run: cargo build --locked --release --no-default-features --target ${{ matrix.target }}
 
+      - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libwebkit2gtk-4.1-dev build-essential file \
+            libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev
+
       - name: Install Desktop dependencies
         run: npm ci --prefix desktop --no-audit --no-fund
 
-      - name: Package Electron Desktop
+      - name: Package Tauri Desktop
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
           # Bundling Monaco into the renderer exceeds the roughly 2 GB default
-          # V8 heap on the macOS runners. electron-forge exits 0 when that
-          # happens, so the failure only shows up at the `test -d` below.
+          # V8 heap on the macOS runners.
           NODE_OPTIONS: --max-old-space-size=4096
         run: |
           case "$TARGET" in
@@ -105,7 +112,7 @@ jobs:
           CORE="target/${TARGET}/release/luma-core"
           if [[ "$TARGET" == *windows-msvc ]]; then CORE="${CORE}.exe"; fi
           CORE_ABS="$(python -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "$CORE")"
-          LUMA_CORE_BINARY="$CORE_ABS" npm run package --prefix desktop -- --platform "$PLATFORM" --arch "$ARCH"
+          LUMA_CORE_BINARY="$CORE_ABS" node desktop/scripts/package-tauri.mjs --platform "$PLATFORM" --arch "$ARCH"
           DESKTOP_APP="desktop/out/Luma-${PLATFORM}-${ARCH}"
           test -d "$DESKTOP_APP"
           echo "DESKTOP_APP=$DESKTOP_APP" >> "$GITHUB_ENV"
@@ -149,10 +156,97 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-tauri:
+    name: Build Tauri ${{ matrix.target }} installers
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2022
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev \
+            libfuse2 patchelf
+
+      - name: Install Windows installer toolchains
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install wixtoolset nsis --no-progress --yes
+
+      - name: Install Desktop dependencies
+        run: npm ci --prefix desktop --no-audit --no-fund
+
+      - name: Build native Tauri installers
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          npm run tauri:build --prefix desktop
+          VERSION="$(node -p "require('./desktop/package.json').version")"
+          mkdir -p dist
+          case "$TARGET" in
+            *apple-darwin)
+              npm run tauri:dmg --prefix desktop
+              ditto -c -k --sequesterRsrc --keepParent \
+                desktop/src-tauri/target/release/bundle/macos/Luma.app \
+                "dist/Luma_${VERSION}_${TARGET}.app.zip"
+              cp desktop/src-tauri/target/release/bundle/dmg/*.dmg dist/
+              ;;
+            *unknown-linux-gnu)
+              shopt -s nullglob
+              cp desktop/src-tauri/target/release/bundle/deb/*.deb dist/
+              cp desktop/src-tauri/target/release/bundle/rpm/*.rpm dist/
+              cp desktop/src-tauri/target/release/bundle/appimage/*.AppImage dist/
+              ;;
+            *windows-msvc)
+              shopt -s nullglob
+              cp desktop/src-tauri/target/release/bundle/msi/*.msi dist/
+              cp desktop/src-tauri/target/release/bundle/nsis/*.exe dist/
+              ;;
+          esac
+          test -n "$(ls -A dist)"
+
+      - name: Upload native Tauri installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: luma-tauri-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [validate, build-bundles]
+    needs: [validate, build-bundles, build-tauri]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -178,7 +272,9 @@ jobs:
           awk -v heading="## [${TAG#v}]" 'index($0, heading) == 1 { found=1; next } /^## \[/ { if (found) exit } found { print }' CHANGELOG.md > release-notes.md
           test -s release-notes.md
           cd release-assets
-          sha256sum luma-*.tar.gz install.sh install.ps1 > SHA256SUMS
+          shopt -s nullglob
+          assets=(luma-*.tar.gz *.dmg *.msi *.exe *.deb *.rpm *.AppImage *.app.zip install.sh install.ps1)
+          sha256sum "${assets[@]}" > SHA256SUMS
 
       # Lets the installers check that this workflow built each download.
       - name: Attest build provenance
