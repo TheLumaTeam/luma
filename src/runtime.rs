@@ -317,8 +317,14 @@ impl PermissionProfile {
         // and its explicitly inherited shared scopes; they never access the
         // filesystem, shell, or network and should not interrupt every task
         // with an approval prompt.
-        // Messaging the user reaches nobody else, so it doesn't ask either.
-        if matches!(tool, "save_memory" | "recall_memory" | "message_user") {
+        // These are bounded communication and memory operations. Peer
+        // messages create a normal queued Teammate run, with permissions
+        // intersected between sender and recipient and strict exchange caps.
+        // They should not require a user approval for every conversation turn.
+        if matches!(
+            tool,
+            "save_memory" | "recall_memory" | "message_user" | "message_teammate"
+        ) {
             return PermissionDecision::Allow;
         }
         if tool == "http_request" && mutating && self.require_approval_for_mutations {
@@ -3400,9 +3406,7 @@ impl RuntimeStore {
                 )
             }
             TaskStatus::Completed
-                if task.parent_task_id.is_none()
-                    && (task.conversation_id == main_conversation_id(&task.agent_id)
-                        || groups::team_of(&task.conversation_id).is_some()) =>
+                if task.parent_task_id.is_none() && self.list_child_tasks(&task.id)?.is_empty() =>
             {
                 let reply = self.task_text_response(&task.id)?;
                 let may_be_silent =
@@ -3411,7 +3415,12 @@ impl RuntimeStore {
                     return Ok(());
                 }
                 self.hand_off_group_mentions(task, &reply)?;
-                self.notify(&task.agent_id, &task.id, "reply", &message_preview(&reply))
+                self.notify(
+                    &task.agent_id,
+                    &task.id,
+                    "completed",
+                    &format!("{}: {}", task.title, message_preview(&reply)),
+                )
             }
             TaskStatus::Failed if task.is_background() => self.notify(
                 &task.agent_id,
@@ -4623,6 +4632,47 @@ mod tests {
     }
 
     #[test]
+    fn private_teammate_conversations_notify_when_the_task_finishes() {
+        let store = RuntimeStore::open_in_memory_for_tests();
+        let agent = store
+            .create_agent("Ada", None, AgentKind::Teammates, Default::default())
+            .unwrap();
+        let task = store
+            .create_task(&agent.id, "Research the release", None, None, false, None)
+            .unwrap();
+        assert_ne!(task.conversation_id, main_conversation_id(&agent.id));
+        store
+            .transition_task(&task.id, TaskStatus::Running, None, None)
+            .unwrap();
+        store
+            .append_event(
+                Some(&agent.id),
+                Some(&task.id),
+                "task.agent_event",
+                serde_json::json!({"type":"TextDelta","data":"The release is ready."}),
+            )
+            .unwrap();
+
+        store
+            .transition_task(&task.id, TaskStatus::Completed, None, None)
+            .unwrap();
+
+        let notifications = store
+            .events_since(0, 100)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.event_type == "teammate.notification")
+            .collect::<Vec<_>>();
+        assert_eq!(notifications.len(), 1);
+        assert_eq!(notifications[0].payload["reason"], "completed");
+        assert_eq!(notifications[0].payload["name"], "Ada");
+        assert_eq!(
+            notifications[0].payload["body"],
+            "Research the release: The release is ready."
+        );
+    }
+
+    #[test]
     fn presence_follows_what_a_teammate_is_doing_and_last_said() {
         let store = RuntimeStore::open_in_memory_for_tests();
         let agent = store
@@ -5792,6 +5842,13 @@ mod tests {
         store
             .transition_task(&parent.id, TaskStatus::Completed, None, None)
             .unwrap();
+        assert!(
+            store
+                .events_since(0, 100)
+                .unwrap()
+                .iter()
+                .all(|event| event.event_type != "teammate.notification")
+        );
 
         let recovered = store.recover_after_restart().unwrap();
         assert_eq!(recovered.len(), 1);
@@ -6192,6 +6249,21 @@ mod tests {
         assert_eq!(
             profile.decide("write_file", true),
             PermissionDecision::RequireApproval
+        );
+    }
+
+    #[test]
+    fn teammates_can_message_each_other_without_approval_but_explicit_denials_win() {
+        let mut profile = PermissionProfile::default();
+        assert_eq!(
+            profile.decide("message_teammate", true),
+            PermissionDecision::Allow
+        );
+
+        profile.denied_tools.push("message_teammate".into());
+        assert_eq!(
+            profile.decide("message_teammate", true),
+            PermissionDecision::Deny
         );
     }
 
