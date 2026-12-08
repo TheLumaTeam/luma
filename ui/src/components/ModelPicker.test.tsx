@@ -71,8 +71,11 @@ function frame(props: Partial<Parameters<typeof ModelPicker>[0]>): string {
       patchConsole: false,
     },
   );
+  // Read the frame before unmounting: in CI mode Ink rewrites the output and
+  // ends with a bare newline on unmount, so the last write is not the frame.
+  const rendered = stdout.last;
   app.unmount();
-  return stdout.last;
+  return rendered;
 }
 
 const height = (text: string) => text.split("\n").length;
