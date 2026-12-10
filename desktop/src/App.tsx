@@ -67,6 +67,7 @@ import { describeSchedule } from "./utils/describeSchedule";
 import BudgetSettings from "./components/BudgetSettings";
 import type { AgentConfiguration, AgentRecord, ApprovalRecord, CommandDescriptor, MemoryEntry, MemoryScope, ScheduleRecord, EventTriggerRecord, EventSourceRecord, TaskRecord, TaskActionRecord, RuntimeEvent, UsageSummary } from "../../shared/protocol";
 import { formatChatPrompt, type ChatAttachment } from "../../shared/attachments";
+import { completeArguments, type ArgumentContext } from "../../shared/slashArguments";
 import { MascotCustomizer } from "./components/MascotCustomizer";
 import { getProfileDisplayName, useProfileStore } from "./stores/profileStore";
 
@@ -2437,6 +2438,7 @@ function Composer({
   onShowToolActivityChange,
   onOpenSettings,
   commands,
+  argumentContext,
 }: {
   thinking: boolean;
   preparing: boolean;
@@ -2458,6 +2460,8 @@ function Composer({
   onShowToolActivityChange: (value: boolean) => void;
   onOpenSettings: () => void;
   commands: CommandDescriptor[];
+  /** What the arguments of slash commands can be completed with. */
+  argumentContext: ArgumentContext;
 }) {
   const [selectedCommand, setSelectedCommand] = useState(0);
   const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
@@ -2468,15 +2472,27 @@ function Composer({
   const voice = useVoiceConversation();
   const openVoiceSettings = () => window.dispatchEvent(new Event("luma:open-voice-settings"));
   const hasContent = value.trim().length > 0 || attachments.length > 0;
+  // The word being typed after a command's name, when that command takes one.
+  const argument = useMemo(
+    () => (suggestionsDismissed ? null : completeArguments(value, argumentContext)),
+    [argumentContext, suggestionsDismissed, value],
+  );
   const matches = useMemo(() => {
+    if (argument) return argument.suggestions.map((item) => ({ command: item.value, description: item.note ?? "" }));
     if (suggestionsDismissed || !value.startsWith("/")) return [];
     const query = value.toLowerCase();
     const source = commands.length ? commands : SLASH_COMMANDS;
     return source.filter((item) => item.command.startsWith(query));
-  }, [commands, suggestionsDismissed, value]);
+  }, [argument, commands, suggestionsDismissed, value]);
 
   useEffect(() => setSelectedCommand(0), [value]);
   function chooseCommand(command: string) {
+    if (argument) {
+      const head = value.slice(0, argument.start) + command;
+      // Another argument can follow, so leave room for it.
+      onChange(completeArguments(`${head} `, argumentContext) ? `${head} ` : head);
+      return;
+    }
     onChange(`${command} `);
   }
 
@@ -2543,7 +2559,7 @@ function Composer({
           focus-within:border-[var(--luma-accent)]
         "
       >
-        {!thinking && <SuggestionMenu items={matches.map((item) => ({ id: item.command, label: item.command, detail: item.description }))} activeIndex={selectedCommand} onActiveChange={setSelectedCommand} onPick={(item) => chooseCommand(item.label)} ariaLabel="Slash commands" typed={value} idPrefix="code-command" />}
+        {!thinking && <SuggestionMenu items={matches.map((item) => ({ id: item.command, label: item.command, detail: item.description }))} activeIndex={selectedCommand} onActiveChange={setSelectedCommand} onPick={(item) => chooseCommand(item.label)} ariaLabel="Slash commands" typed={argument ? value.slice(argument.start) : value} idPrefix="code-command" />}
         <PromptInput
           inputRef={promptRef}
           value={value}
@@ -2573,7 +2589,9 @@ function Composer({
               event.preventDefault();
               if (matches.length > 0) {
                 const selected = matches[selectedCommand].command;
-                if (selected !== value.trim()) {
+                // A half-typed argument is completed; a whole one is sent.
+                const typed = argument ? value.slice(argument.start) : value.trim();
+                if (argument ? selected.toLowerCase() !== typed.toLowerCase() : selected !== typed) {
                   chooseCommand(selected);
                   return;
                 }
@@ -2738,6 +2756,10 @@ function AgentView({ onChangeModel, sendWithEnter, onSendWithEnterChange, autoSc
   const selectChat = useWorkspaceStore((state) => state.selectChat);
   const closeChatTab = useWorkspaceStore((state) => state.closeChatTab);
   const activeChat = chats.find((chat) => chat.id === activeChatId);
+  const argumentContext = useMemo<ArgumentContext>(
+    () => ({ chats: chats.map(({ id, title }) => ({ id, title })), models: [] }),
+    [chats],
+  );
 
   useEffect(() => {
     let active = true;
@@ -2953,6 +2975,7 @@ function AgentView({ onChangeModel, sendWithEnter, onSendWithEnterChange, autoSc
         onShowToolActivityChange={onShowToolActivityChange}
         onOpenSettings={onOpenSettings}
         commands={commands}
+        argumentContext={argumentContext}
       />
     </div>
   );
