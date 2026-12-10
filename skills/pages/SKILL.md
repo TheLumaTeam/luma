@@ -7,6 +7,18 @@ description: Design and build polished, responsive web pages and website experie
 
 Pages is the Teammate workflow for turning a page brief into a finished, working web experience.
 
+## Save every Luma Page to the Pages library
+
+This is required, not optional: when Luma is the host, a finished standalone Page must be saved in Luma's application cache so it appears in the Teammate's Pages panel. Do not leave the deliverable only in the project workspace, a temporary directory, or an artifact link.
+
+1. Use `list_pages` to see the saved Pages and identify any existing Page that should be updated.
+2. Use `read_page` to read an existing Page before replacing it.
+3. Use `save_page` with a short descriptive name, such as `event-landing`, and the complete finished HTML. Make the Page one self-contained document with its CSS and JavaScript inline, because the Pages view previews it on its own. Saving under an existing name replaces that Page.
+4. Use `list_pages` and `read_page` to verify the saved Page and its contents.
+5. Tell the user the Page was saved to the Pages library and give its name.
+
+Address Pages by name, not by path: `event-landing`, not `./pages/event-landing.html` in the workspace. If the user explicitly asks for a workspace copy as well, save that separately; the Pages library copy is still required. Use `delete_page` only when the user asks to remove a Page.
+
 ## Start with the brief
 
 Identify the page's audience, purpose, primary action, content, and existing project constraints. Inspect the workspace before choosing a stack. Keep the current framework, routing, styling system, and package manager when they already exist. If the brief leaves a consequential product decision open, ask one focused question; otherwise make a sensible choice and proceed.

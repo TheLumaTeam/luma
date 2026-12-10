@@ -37,8 +37,10 @@ const JUDGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 /// Longer commands are not judged: the user is asked.
 const MAX_JUDGED_COMMAND: usize = 4_000;
 
-/// Maximum number of react iterations for one user request.
-const MAX_STEPS: usize = 12;
+/// Safety limit for one ReAct run. This is deliberately much higher than a
+/// normal task: a small fixed limit caused substantial tasks to be cut off
+/// before implementation and verification were complete.
+const MAX_STEPS: usize = 128;
 
 pub(crate) fn usage_event(call: CallUsage) -> AgentEvent {
     let reported = call.usage.is_some();
@@ -1537,6 +1539,11 @@ Be concise, practical, and focused on the user's actual request. Follow the role
 Use available observations when answering questions about external information,
 workspaces, or completed actions. Never invent facts, files, commands,
 project structure, dependencies, or test results.
+
+When creating standalone HTML Pages for Luma, save them with `save_page` under a
+short descriptive name. Pages belong in Luma's Pages library and appear in the
+desktop Pages view. Use `list_pages` and `read_page` to inspect existing Pages
+before updating them.
 "
         .into()
     }
@@ -1626,6 +1633,7 @@ project structure, dependencies, or test results.
         question_rx: &mut Receiver<QuestionAnswer>,
     ) -> Result<()> {
         tx.send(AgentEvent::Thinking).await?;
+        let mut has_taken_action = false;
 
         for step in 0..MAX_STEPS {
             tx.send(AgentEvent::Status {
@@ -1656,6 +1664,11 @@ project structure, dependencies, or test results.
                 Ok(action) => action,
 
                 Err(error) => {
+                    if has_taken_action {
+                        return Err(anyhow!(
+                            "the agent could not continue after taking earlier actions; the task is incomplete: {error}"
+                        ));
+                    }
                     // A malformed/unavailable ReAct action is not a failed
                     // user request. Fall back to the normal answer path so
                     // the model can still respond using the conversation
@@ -1674,6 +1687,10 @@ project structure, dependencies, or test results.
 
             self.emit_usage(tx).await?;
 
+            if matches!(&action, ReActAction::Tool { .. } | ReActAction::Plan { .. }) {
+                has_taken_action = true;
+            }
+
             match action {
                 // --------------------------------------------------------
                 // Single tool
@@ -1689,8 +1706,7 @@ project structure, dependencies, or test results.
                 ReActAction::Answer { content } => {
                     // A message arrived while this reply was being written, so
                     // revise it instead of answering a question that has moved on.
-                    if !cancel.is_cancelled() && step + 1 < MAX_STEPS && self.has_pending_steering()
-                    {
+                    if !cancel.is_cancelled() && self.has_pending_steering() {
                         self.record_observation("unsent_draft", &content);
                         continue;
                     }
@@ -1754,11 +1770,14 @@ project structure, dependencies, or test results.
                 }
             }
 
-            // Don't waste another react request after the final allowed
-            // iteration.
             if step + 1 == MAX_STEPS {
-                self.run_conversation_with_protocol_guard(tx, cancel, true)
-                    .await?;
+                let message = format!(
+                    "This task reached Luma's safety limit of {MAX_STEPS} action steps before the agent declared it complete. The work may be incomplete; review the task state and continue it."
+                );
+                tracing::warn!(steps = MAX_STEPS, "agent reached the ReAct safety limit");
+                tx.send(AgentEvent::Error(message.clone())).await?;
+                self.record_observation("agent_safety_limit", &message);
+                self.interrupt_checkpoint();
                 return Ok(());
             }
         }
@@ -1867,7 +1886,10 @@ project structure, dependencies, or test results.
             return Ok(());
         }
 
+        // Luma-scoped tools address Luma's own storage and enforce their own
+        // root and symlink checks; their paths are not workspace paths.
         if let Some(root) = &self.workspace_root
+            && !self.tools.capabilities(name).luma_scoped
             && let Err(error) = validate_agent_tool_paths(root, name, input)
         {
             let message = format!(
@@ -1907,7 +1929,10 @@ project structure, dependencies, or test results.
                 diff,
             })
             .await?;
-            let allowed = match self.permission_profile.decide(name, true) {
+            let allowed = match self
+                .permission_profile
+                .decide(name, self.tools.capabilities(name))
+            {
                 PermissionDecision::Allow => true,
                 PermissionDecision::Deny => {
                     self.record_not_approved(name, &path, POLICY_DENIED_EDIT);
@@ -1925,15 +1950,10 @@ project structure, dependencies, or test results.
         } else {
             // HTTP requests other than the dedicated read-only web tools are
             // treated as side effects and always go through approval.
-            let read_only = self.tools.is_read_only(name);
-            let mutating = name == "run_command" || !read_only;
-            let requires_network = self.tools.requires_network(name);
-            match self.permission_profile.decide_with_capabilities(
-                name,
-                mutating,
-                requires_network,
-                read_only,
-            ) {
+            match self
+                .permission_profile
+                .decide(name, self.tools.capabilities(name))
+            {
                 PermissionDecision::Allow => {}
                 PermissionDecision::Deny => {
                     let message = format!(

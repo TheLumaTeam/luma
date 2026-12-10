@@ -50,6 +50,54 @@ fn parse_usage_event(event: &str) -> Option<Usage> {
     })
 }
 
+fn parse_text_event(event: &str) -> Option<String> {
+    let data = event
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("data:"))?
+        .trim();
+    let value: Value = serde_json::from_str(data).ok()?;
+    if value["type"] == "content_block_delta" && value["delta"]["type"] == "text_delta" {
+        return value["delta"]["text"].as_str().map(str::to_owned);
+    }
+    None
+}
+
+fn build_messages(request: Vec<crate::context::Message>) -> (String, Vec<Value>) {
+    let mut system = Vec::new();
+    let mut messages: Vec<(String, String)> = Vec::new();
+
+    for message in request {
+        match message.role {
+            MessageRole::System => system.push(message.content),
+            MessageRole::User | MessageRole::Observation => {
+                push_message(&mut messages, "user", message.content);
+            }
+            MessageRole::Assistant => {
+                push_message(&mut messages, "assistant", message.content);
+            }
+        }
+    }
+
+    (
+        system.join("\n\n"),
+        messages
+            .into_iter()
+            .map(|(role, content)| json!({ "role": role, "content": content }))
+            .collect(),
+    )
+}
+
+fn push_message(messages: &mut Vec<(String, String)>, role: &str, content: String) {
+    if let Some((previous_role, previous_content)) = messages.last_mut()
+        && previous_role == role
+    {
+        previous_content.push_str("\n\n");
+        previous_content.push_str(&content);
+    } else {
+        messages.push((role.to_owned(), content));
+    }
+}
+
 #[async_trait::async_trait]
 impl Model for AnthropicModel {
     async fn stream(
@@ -61,39 +109,13 @@ impl Model for AnthropicModel {
         }
         let client = reqwest::Client::new();
 
-        let mut messages = Vec::new();
-
-        let mut system = None;
-
-        for message in request.messages {
-            match message.role {
-                MessageRole::System => {
-                    system = Some(message.content);
-                }
-
-                MessageRole::User => {
-                    messages.push(json!({
-                        "role": "user",
-                        "content": message.content
-                    }));
-                }
-
-                MessageRole::Assistant => {
-                    messages.push(json!({
-                        "role": "assistant",
-                        "content": message.content
-                    }));
-                }
-
-                _ => {}
-            }
-        }
+        let (system, messages) = build_messages(request.messages);
 
         let body = json!({
             "model": self.config.name,
             "max_tokens": 4096,
             "stream": true,
-            "system": system.unwrap_or_default(),
+            "system": system,
             "messages": messages
         });
 
@@ -118,36 +140,76 @@ impl Model for AnthropicModel {
         }
 
         let usage_tracker = self.usage.clone();
-        let stream = response
-            .bytes_stream()
-            .scan(String::new(), move |buffer, chunk| {
-                let text = match chunk {
-                    Ok(chunk) => String::from_utf8_lossy(&chunk).to_string(),
-                    Err(error) => return futures_util::future::ready(Some(Err(error.into()))),
-                };
-                buffer.push_str(&text);
-                while let Some(position) = buffer.find("\n\n") {
-                    let event = buffer[..position].to_owned();
-                    buffer.drain(..position + 2);
-                    if let Some(update) = parse_usage_event(&event)
-                        && let Ok(mut guard) = usage_tracker.lock()
-                    {
-                        let mut usage = guard.clone().unwrap_or_default();
-                        if update.prompt_tokens > 0 {
-                            // The input counters are cumulative and arrive together.
-                            usage.prompt_tokens = update.prompt_tokens;
-                            usage.cache_read_tokens = update.cache_read_tokens;
-                            usage.cache_write_tokens = update.cache_write_tokens;
+        let stream = futures_util::stream::unfold(
+            (response.bytes_stream(), String::new()),
+            move |(mut bytes, mut buffer)| {
+                let usage_tracker = usage_tracker.clone();
+                async move {
+                    loop {
+                        match bytes.next().await {
+                            Some(Ok(chunk)) => {
+                                buffer.push_str(&String::from_utf8_lossy(&chunk));
+                            }
+                            Some(Err(error)) => return Some((Err(error.into()), (bytes, buffer))),
+                            None => {
+                                if !buffer.is_empty() {
+                                    let event = std::mem::take(&mut buffer);
+                                    if let Some(update) = parse_usage_event(&event)
+                                        && let Ok(mut guard) = usage_tracker.lock()
+                                    {
+                                        let mut usage = guard.clone().unwrap_or_default();
+                                        if update.prompt_tokens > 0 {
+                                            usage.prompt_tokens = update.prompt_tokens;
+                                            usage.cache_read_tokens = update.cache_read_tokens;
+                                            usage.cache_write_tokens = update.cache_write_tokens;
+                                        }
+                                        if update.completion_tokens > 0 {
+                                            usage.completion_tokens = update.completion_tokens;
+                                        }
+                                        usage.total_tokens =
+                                            usage.prompt_tokens + usage.completion_tokens;
+                                        *guard = Some(usage);
+                                    }
+                                    if let Some(text) =
+                                        parse_text_event(&event).filter(|text| !text.is_empty())
+                                    {
+                                        return Some((Ok(text), (bytes, buffer)));
+                                    }
+                                }
+                                return None;
+                            }
                         }
-                        if update.completion_tokens > 0 {
-                            usage.completion_tokens = update.completion_tokens;
+
+                        let mut output = String::new();
+                        while let Some(position) = buffer.find("\n\n") {
+                            let event = buffer[..position].to_owned();
+                            buffer.drain(..position + 2);
+                            if let Some(update) = parse_usage_event(&event)
+                                && let Ok(mut guard) = usage_tracker.lock()
+                            {
+                                let mut usage = guard.clone().unwrap_or_default();
+                                if update.prompt_tokens > 0 {
+                                    usage.prompt_tokens = update.prompt_tokens;
+                                    usage.cache_read_tokens = update.cache_read_tokens;
+                                    usage.cache_write_tokens = update.cache_write_tokens;
+                                }
+                                if update.completion_tokens > 0 {
+                                    usage.completion_tokens = update.completion_tokens;
+                                }
+                                usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
+                                *guard = Some(usage);
+                            }
+                            if let Some(text) = parse_text_event(&event) {
+                                output.push_str(&text);
+                            }
                         }
-                        usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
-                        *guard = Some(usage);
+                        if !output.is_empty() {
+                            return Some((Ok(output), (bytes, buffer)));
+                        }
                     }
                 }
-                futures_util::future::ready(Some(Ok(text)))
-            });
+            },
+        );
 
         Ok(Box::pin(stream))
     }
@@ -159,7 +221,48 @@ impl Model for AnthropicModel {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_usage_event;
+    use super::{build_messages, parse_text_event, parse_usage_event};
+    use crate::context::{Message, MessageRole};
+
+    #[test]
+    fn includes_tool_observations_and_preserves_all_system_instructions() {
+        let (system, messages) = build_messages(vec![
+            Message {
+                role: MessageRole::System,
+                content: "base rules".into(),
+            },
+            Message {
+                role: MessageRole::User,
+                content: "inspect this".into(),
+            },
+            Message {
+                role: MessageRole::Observation,
+                content: "file contents".into(),
+            },
+            Message {
+                role: MessageRole::System,
+                content: "task rules".into(),
+            },
+        ]);
+        assert_eq!(system, "base rules\n\ntask rules");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[0]["content"], "inspect this\n\nfile contents");
+    }
+
+    #[test]
+    fn extracts_only_anthropic_text_delta_content() {
+        assert_eq!(
+            parse_text_event(
+                "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}"
+            ),
+            Some("hello".into())
+        );
+        assert_eq!(
+            parse_text_event("event: message_start\ndata: {\"type\":\"message_start\"}"),
+            None
+        );
+    }
 
     #[test]
     fn parses_anthropic_input_and_output_usage_events() {

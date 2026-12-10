@@ -1,0 +1,339 @@
+{
+  "client_messages": [
+    {
+      "type": "notifications_list",
+      "data": {
+        "request_id": "r1",
+        "limit": 50,
+        "unread_only": true
+      }
+    },
+    {
+      "type": "notifications_list",
+      "data": {
+        "request_id": "r2"
+      }
+    },
+    {
+      "type": "notifications_mark_read",
+      "data": {
+        "request_id": "r3",
+        "ids": [
+          "notification_1"
+        ]
+      }
+    },
+    {
+      "type": "notifications_mark_read",
+      "data": {
+        "request_id": "r4",
+        "ids": null
+      }
+    },
+    {
+      "type": "notification_settings_get",
+      "data": {
+        "request_id": "r5"
+      }
+    },
+    {
+      "type": "notification_settings_save",
+      "data": {
+        "request_id": "r6",
+        "settings": {
+          "enabled": true,
+          "quiet_hours_enabled": true,
+          "quiet_start": "22:00",
+          "quiet_end": "07:30",
+          "muted_agents": [
+            "agent_1"
+          ],
+          "system_fallback": false,
+          "customized": true
+        }
+      }
+    },
+    {
+      "type": "gateway_autostart",
+      "data": {
+        "request_id": "r7",
+        "enabled": null
+      }
+    },
+    {
+      "type": "gateway_autostart",
+      "data": {
+        "request_id": "r8",
+        "enabled": true
+      }
+    },
+    {
+      "type": "event_sources_list",
+      "data": {
+        "request_id": "r9",
+        "agent_id": "agent_1"
+      }
+    },
+    {
+      "type": "event_source_create",
+      "data": {
+        "request_id": "r10",
+        "agent_id": "agent_1",
+        "kind": "workspace",
+        "title": "Repo",
+        "workspace": "/Users/me/repo"
+      }
+    },
+    {
+      "type": "event_source_create",
+      "data": {
+        "request_id": "r11",
+        "agent_id": "agent_1",
+        "kind": "webhook",
+        "title": "CI"
+      }
+    },
+    {
+      "type": "event_source_set_enabled",
+      "data": {
+        "request_id": "r12",
+        "id": "source_1",
+        "enabled": false
+      }
+    },
+    {
+      "type": "event_source_delete",
+      "data": {
+        "request_id": "r13",
+        "id": "source_1"
+      }
+    },
+    {
+      "type": "event_trigger_create",
+      "data": {
+        "request_id": "r14",
+        "agent_id": "agent_1",
+        "title": "Review",
+        "prompt": "Review the change.",
+        "event_type": "workspace.files_changed",
+        "cooldown_seconds": 300,
+        "source_id": "source_1",
+        "path_filter": [
+          "*.rs"
+        ]
+      }
+    },
+    {
+      "type": "event_trigger_create",
+      "data": {
+        "request_id": "r15",
+        "agent_id": "agent_1",
+        "title": "Old",
+        "prompt": "P",
+        "event_type": "task.completed",
+        "cooldown_seconds": 60
+      }
+    },
+    {
+      "type": "proposals_list",
+      "data": {
+        "request_id": "r16",
+        "agent_id": null,
+        "include_resolved": false
+      }
+    },
+    {
+      "type": "proposals_list",
+      "data": {
+        "request_id": "r17"
+      }
+    },
+    {
+      "type": "proposal_resolve",
+      "data": {
+        "request_id": "r18",
+        "id": "proposal_1",
+        "accept": true
+      }
+    }
+  ],
+  "server_events": [
+    {
+      "type": "notifications",
+      "data": {
+        "request_id": "r1",
+        "unread": 1,
+        "notifications": [
+          {
+            "id": "notification_1",
+            "agent_id": "agent_1",
+            "task_id": "task_1",
+            "kind": "question",
+            "priority": "high",
+            "title": "Ada",
+            "body": "Which branch should I use?",
+            "dedup_key": null,
+            "occurrences": 1,
+            "created_at": 1765200000,
+            "updated_at": 1765200000,
+            "read_at": null,
+            "delivered_at": 1765200001,
+            "delivered_by": "desktop",
+            "suppressed": null
+          }
+        ]
+      }
+    },
+    {
+      "type": "notifications_marked",
+      "data": {
+        "request_id": "r3",
+        "changed": 1,
+        "unread": 0
+      }
+    },
+    {
+      "type": "notification_settings",
+      "data": {
+        "request_id": "r5",
+        "settings": {
+          "enabled": true,
+          "quiet_hours_enabled": false,
+          "quiet_start": "22:00",
+          "quiet_end": "08:00",
+          "muted_agents": [],
+          "system_fallback": true,
+          "customized": false
+        }
+      }
+    },
+    {
+      "type": "gateway_autostart",
+      "data": {
+        "request_id": "r7",
+        "status": {
+          "supported": true,
+          "installed": false,
+          "executable": null
+        }
+      }
+    },
+    {
+      "type": "event_sources",
+      "data": {
+        "request_id": "r9",
+        "sources": [
+          {
+            "id": "source_1",
+            "agent_id": "agent_1",
+            "kind": "workspace",
+            "title": "Repo",
+            "workspace": "/Users/me/repo",
+            "enabled": true,
+            "last_event_at": 1765200100,
+            "error": null,
+            "created_at": 1765200000,
+            "url": null
+          }
+        ]
+      }
+    },
+    {
+      "type": "event_source_saved",
+      "data": {
+        "request_id": "r11",
+        "source": {
+          "id": "source_2",
+          "agent_id": "agent_1",
+          "kind": "webhook",
+          "title": "CI",
+          "workspace": null,
+          "enabled": true,
+          "last_event_at": null,
+          "error": null,
+          "created_at": 1765200000,
+          "url": "http://127.0.0.1:39273/hooks/source_2"
+        },
+        "token": "lwh_secret"
+      }
+    },
+    {
+      "type": "event_source_deleted",
+      "data": {
+        "request_id": "r13",
+        "deleted": true
+      }
+    },
+    {
+      "type": "event_trigger_saved",
+      "data": {
+        "request_id": "r14",
+        "trigger": {
+          "id": "trigger_1",
+          "agent_id": "agent_1",
+          "title": "Review",
+          "prompt": "Review the change.",
+          "event_type": "workspace.files_changed",
+          "cooldown_seconds": 300,
+          "enabled": true,
+          "last_triggered_at": null,
+          "created_after_sequence": 10,
+          "created_at": 1765200000,
+          "source_id": "source_1",
+          "path_filter": [
+            "*.rs"
+          ]
+        }
+      }
+    },
+    {
+      "type": "proposals",
+      "data": {
+        "request_id": "r16",
+        "proposals": [
+          {
+            "id": "proposal_1",
+            "agent_id": "agent_1",
+            "origin_task_id": "task_1",
+            "title": "Fix flaky test",
+            "reason": "CI failed twice.",
+            "action": "Make tests/net.rs deterministic.",
+            "priority": "high",
+            "status": "open",
+            "dedup_key": "flaky",
+            "from_outside_event": true,
+            "occurrences": 2,
+            "result_task_id": null,
+            "created_at": 1765200000,
+            "updated_at": 1765200100,
+            "resolved_at": null
+          }
+        ]
+      }
+    },
+    {
+      "type": "proposal_resolved",
+      "data": {
+        "request_id": "r18",
+        "proposal": {
+          "id": "proposal_1",
+          "agent_id": "agent_1",
+          "origin_task_id": "task_1",
+          "title": "Fix flaky test",
+          "reason": "CI failed twice.",
+          "action": "Make tests/net.rs deterministic.",
+          "priority": "high",
+          "status": "dismissed",
+          "dedup_key": "flaky",
+          "from_outside_event": true,
+          "occurrences": 2,
+          "result_task_id": null,
+          "created_at": 1765200000,
+          "updated_at": 1765200100,
+          "resolved_at": 1765200200
+        },
+        "task": null
+      }
+    }
+  ]
+}

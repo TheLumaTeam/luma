@@ -43,6 +43,10 @@ impl Tool for SetTitlebarStatus {
         "set_titlebar_status"
     }
 
+    fn is_builtin(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
         "Update the desktop app's titlebar status pill while you work. JSON input: {\"text\":\"Running tests\",\"color\":\"blue|green|amber|red|muted\"}. Use concise status text; set text to an empty string to restore the automatic status. The app clears it on its own when the work ends."
     }

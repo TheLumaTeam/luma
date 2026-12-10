@@ -20,6 +20,7 @@ use crate::config;
 use crate::dashboard::{DashboardCommand, DashboardServer};
 use crate::event::AgentEvent;
 use crate::model::DynamicModel;
+use crate::model::Model as _; // trait methods (`stream`) on DynamicModel
 use crate::protocol::{
     ClientMessage, ErrorCategory, PROTOCOL_VERSION, ServerEvent, decode, encode,
 };
@@ -66,6 +67,12 @@ pub struct DesktopServer {
     browser_controls: std::collections::HashMap<String, BrowserControl>,
     /// Replies from requests that finish outside the read loop.
     replies: (mpsc::Sender<ServerEvent>, mpsc::Receiver<ServerEvent>),
+    /// Live voice preferences service.
+    voice: crate::voice::VoiceService,
+    /// Running live voice sessions, keyed by a session id.
+    voice_sessions: std::collections::HashMap<String, VoiceSessionHandle>,
+    /// Running model/voice downloads, keyed by catalog id.
+    voice_downloads: std::collections::HashMap<String, CancellationToken>,
 }
 
 impl DesktopServer {
@@ -89,6 +96,9 @@ impl DesktopServer {
             runtime_cursor: None,
             browser_controls: Default::default(),
             replies: mpsc::channel(8),
+            voice: crate::voice::VoiceService::new(),
+            voice_sessions: Default::default(),
+            voice_downloads: Default::default(),
         }
     }
 
@@ -369,6 +379,8 @@ impl DesktopServer {
                 write_event(stdout, ServerEvent::RuntimeSubscribed { request_id }).await
             }
             message if is_runtime_message(&message) => self.serve_runtime(message, stdout).await,
+
+            message if is_voice_message(&message) => self.serve_voice(message, stdout).await,
 
             message if message.request_id().is_some() => serve(message, stdout).await,
 
@@ -865,14 +877,18 @@ impl DesktopServer {
                     prompt,
                     event_type,
                     cooldown_seconds,
+                    source_id,
+                    path_filter,
                 } => ServerEvent::EventTriggerSaved {
                     request_id,
-                    trigger: self.runtime.create_event_trigger(
+                    trigger: self.runtime.create_event_trigger_with(
                         &agent_id,
                         &title,
                         &prompt,
                         &event_type,
                         cooldown_seconds,
+                        source_id.as_deref(),
+                        &path_filter,
                     )?,
                 },
                 ClientMessage::EventTriggerDelete { request_id, id } => {
@@ -911,6 +927,118 @@ impl DesktopServer {
                     summary: self.runtime.usage_summary(&agent_id)?,
                     agent_id,
                 },
+                ClientMessage::NotificationsList {
+                    request_id,
+                    limit,
+                    unread_only,
+                } => {
+                    let (notifications, unread) = self
+                        .runtime
+                        .list_notifications(limit.unwrap_or(100), unread_only)?;
+                    ServerEvent::Notifications {
+                        request_id,
+                        notifications,
+                        unread,
+                    }
+                }
+                ClientMessage::NotificationsMarkRead { request_id, ids } => {
+                    let changed = self.runtime.mark_notifications_read(ids.as_deref())?;
+                    let (_, unread) = self.runtime.list_notifications(1, true)?;
+                    ServerEvent::NotificationsMarked {
+                        request_id,
+                        changed,
+                        unread,
+                    }
+                }
+                ClientMessage::NotificationSettingsGet { request_id } => {
+                    ServerEvent::NotificationSettings {
+                        request_id,
+                        settings: self.runtime.notification_settings()?,
+                    }
+                }
+                ClientMessage::NotificationSettingsSave {
+                    request_id,
+                    settings,
+                } => ServerEvent::NotificationSettings {
+                    request_id,
+                    settings: self.runtime.save_notification_settings(settings)?,
+                },
+                ClientMessage::GatewayAutostart {
+                    request_id,
+                    enabled,
+                } => ServerEvent::GatewayAutostart {
+                    request_id,
+                    status: match enabled {
+                        None => crate::autostart::status()?,
+                        Some(true) => crate::autostart::enable()?,
+                        Some(false) => crate::autostart::disable()?,
+                    },
+                },
+                ClientMessage::EventSourcesList {
+                    request_id,
+                    agent_id,
+                } => ServerEvent::EventSources {
+                    request_id,
+                    sources: self.runtime.list_event_sources(agent_id.as_deref())?,
+                },
+                ClientMessage::EventSourceCreate {
+                    request_id,
+                    agent_id,
+                    kind,
+                    title,
+                    workspace,
+                } => {
+                    let created = self.runtime.create_event_source(
+                        &agent_id,
+                        kind,
+                        &title,
+                        workspace.as_deref(),
+                    )?;
+                    ServerEvent::EventSourceSaved {
+                        request_id,
+                        source: created.source,
+                        token: created.token,
+                    }
+                }
+                ClientMessage::EventSourceSetEnabled {
+                    request_id,
+                    id,
+                    enabled,
+                } => ServerEvent::EventSourceSaved {
+                    request_id,
+                    source: self.runtime.set_event_source_enabled(&id, enabled)?,
+                    token: None,
+                },
+                ClientMessage::EventSourceDelete { request_id, id } => {
+                    ServerEvent::EventSourceDeleted {
+                        request_id,
+                        deleted: self.runtime.delete_event_source(&id)?,
+                    }
+                }
+                ClientMessage::ProposalsList {
+                    request_id,
+                    agent_id,
+                    include_resolved,
+                } => ServerEvent::Proposals {
+                    request_id,
+                    proposals: self.runtime.list_proposals(
+                        agent_id.as_deref(),
+                        include_resolved,
+                        200,
+                    )?,
+                },
+                ClientMessage::ProposalResolve {
+                    request_id,
+                    id,
+                    accept,
+                } => {
+                    let (proposal, task) = self.runtime.resolve_proposal(&id, accept)?;
+                    ServerEvent::ProposalResolved {
+                        request_id,
+                        proposal,
+                        task,
+                    }
+                }
                 ClientMessage::RuntimeCapabilities { request_id } => {
                     ServerEvent::RuntimeCapabilities {
                         request_id,
@@ -938,6 +1066,10 @@ impl DesktopServer {
                             "teammate_welcome".into(),
                             "agent_evaluation".into(),
                             "usage_tracking".into(),
+                            "notifications".into(),
+                            "gateway_autostart".into(),
+                            "event_sources".into(),
+                            "proposals".into(),
                             "github_integration".into(),
                             "browser_automation".into(),
                             "global_agent_inbox".into(),
@@ -1567,8 +1699,497 @@ fn is_runtime_message(message: &ClientMessage) -> bool {
             | ClientMessage::EventTriggerSetEnabled { .. }
             | ClientMessage::EventsSince { .. }
             | ClientMessage::UsageSummary { .. }
+            | ClientMessage::NotificationsList { .. }
+            | ClientMessage::NotificationsMarkRead { .. }
+            | ClientMessage::NotificationSettingsGet { .. }
+            | ClientMessage::NotificationSettingsSave { .. }
+            | ClientMessage::GatewayAutostart { .. }
+            | ClientMessage::EventSourcesList { .. }
+            | ClientMessage::EventSourceCreate { .. }
+            | ClientMessage::EventSourceSetEnabled { .. }
+            | ClientMessage::EventSourceDelete { .. }
+            | ClientMessage::ProposalsList { .. }
+            | ClientMessage::ProposalResolve { .. }
             | ClientMessage::RuntimeCapabilities { .. }
     )
+}
+
+fn is_voice_message(message: &ClientMessage) -> bool {
+    matches!(
+        message,
+        ClientMessage::VoiceConfig { .. }
+            | ClientMessage::VoiceSaveConfig { .. }
+            | ClientMessage::VoiceDevices { .. }
+            | ClientMessage::VoiceCatalog { .. }
+            | ClientMessage::VoiceDownloads { .. }
+            | ClientMessage::VoiceDownloadStart { .. }
+            | ClientMessage::VoiceDownloadCancel { .. }
+            | ClientMessage::VoiceTranscribe { .. }
+            | ClientMessage::VoiceSynthesize { .. }
+            | ClientMessage::VoiceSessionStart { .. }
+            | ClientMessage::VoiceSessionStop { .. }
+            | ClientMessage::VoiceSessionMute { .. }
+            | ClientMessage::VoiceSessionInterrupt { .. }
+    )
+}
+
+/// A running live voice session: the control handle plus a flag so the server
+/// knows not to double-start.
+struct VoiceSessionHandle {
+    controller: crate::voice::live::VoiceController,
+}
+
+impl VoiceSessionHandle {
+    async fn stop(&self) {
+        self.controller.clone().finish().await;
+    }
+}
+
+// ============================================================
+// Live Voices (local speech)
+// ============================================================
+
+impl DesktopServer {
+    /// Handle a voice request. Blocking inference runs on dedicated worker
+    /// tasks so the read/write loop stays responsive.
+    async fn serve_voice<W>(&mut self, message: ClientMessage, stdout: &mut W) -> Result<()>
+    where
+        W: AsyncWriteExt + Unpin,
+    {
+        match message {
+            ClientMessage::VoiceConfig { request_id } => {
+                write_event(
+                    stdout,
+                    ServerEvent::VoiceConfig {
+                        request_id,
+                        config: self.voice.config(),
+                    },
+                )
+                .await
+            }
+            ClientMessage::VoiceSaveConfig { request_id, config } => {
+                self.voice.save_config(&config)?;
+                write_event(
+                    stdout,
+                    ServerEvent::VoiceConfig {
+                        request_id,
+                        config: self.voice.config(),
+                    },
+                )
+                .await
+            }
+            ClientMessage::VoiceDevices { request_id, kind } => {
+                write_event(
+                    stdout,
+                    ServerEvent::VoiceDevices {
+                        request_id,
+                        kind,
+                        devices: self.voice.devices(kind),
+                    },
+                )
+                .await
+            }
+            ClientMessage::VoiceCatalog { request_id } => {
+                let catalog = self.voice.catalog();
+                write_event(
+                    stdout,
+                    ServerEvent::VoiceCatalog {
+                        request_id,
+                        stt_models: catalog.stt_models,
+                        tts_voices: catalog.tts_voices,
+                    },
+                )
+                .await
+            }
+            ClientMessage::VoiceDownloads { request_id } => {
+                write_event(
+                    stdout,
+                    ServerEvent::VoiceDownloads {
+                        request_id,
+                        items: crate::voice::download::list(&self.voice.config()),
+                    },
+                )
+                .await
+            }
+            ClientMessage::VoiceDownloadStart { request_id, id } => {
+                use crate::voice::download::{self, DownloadState};
+                let Some(spec) = download::find(&id) else {
+                    anyhow::bail!("Unknown download: {id}");
+                };
+                self.voice_downloads
+                    .retain(|_, token| !token.is_cancelled());
+                if self.voice_downloads.contains_key(&id) {
+                    anyhow::bail!("{} is already downloading.", spec.title);
+                }
+                let dir = download::directory(&self.voice.config(), spec.kind);
+                let cancel = CancellationToken::new();
+                self.voice_downloads.insert(id.clone(), cancel.clone());
+                let replies = self.replies.0.clone();
+                let task_id = id.clone();
+                tokio::spawn(async move {
+                    let report = |received, total, state, message| {
+                        let _ = replies.try_send(ServerEvent::VoiceDownloadProgress {
+                            id: task_id.clone(),
+                            received,
+                            total,
+                            state,
+                            message,
+                        });
+                    };
+                    // Progress is lossy on purpose: a full queue drops a tick
+                    // rather than slowing the download.
+                    let mut last = 0u64;
+                    let result = download::download(spec, &dir, &cancel, |received, total| {
+                        if received == total || received.saturating_sub(last) >= 256 * 1024 {
+                            last = received;
+                            report(received, total, DownloadState::Downloading, None);
+                        }
+                    })
+                    .await;
+                    let (state, message) = match result {
+                        Ok(()) => (DownloadState::Done, None),
+                        Err(error) if error.is_cancelled() => (DownloadState::Cancelled, None),
+                        Err(error) => (DownloadState::Failed, Some(error.to_string())),
+                    };
+                    // A finished token marks the slot free for a retry.
+                    cancel.cancel();
+                    // The terminal event must not be dropped.
+                    let _ = replies
+                        .send(ServerEvent::VoiceDownloadProgress {
+                            id: task_id,
+                            received: if state == DownloadState::Done {
+                                spec.approx_bytes
+                            } else {
+                                0
+                            },
+                            total: spec.approx_bytes,
+                            state,
+                            message,
+                        })
+                        .await;
+                });
+                write_event(stdout, ServerEvent::VoiceDownloadStarted { request_id, id }).await
+            }
+            ClientMessage::VoiceDownloadCancel { id, .. } => {
+                if let Some(token) = self.voice_downloads.remove(&id) {
+                    token.cancel();
+                }
+                Ok(())
+            }
+            ClientMessage::VoiceTranscribe {
+                request_id,
+                audio,
+                model,
+                language,
+            } => {
+                self.run_voice_background(
+                    request_id,
+                    stdout,
+                    move || {
+                        let service = crate::voice::VoiceService::new();
+                        service
+                            .transcribe_file(std::path::Path::new(&audio), model, language)
+                            .map_err(|e| anyhow::anyhow!("{e}"))
+                    },
+                    move |request_id, result| {
+                        Ok(ServerEvent::VoiceTranscription {
+                            request_id,
+                            transcription: result?,
+                        })
+                    },
+                )
+                .await
+            }
+            ClientMessage::VoiceSynthesize {
+                request_id,
+                text,
+                voice,
+                output,
+            } => {
+                self.run_voice_background(
+                    request_id,
+                    stdout,
+                    move || {
+                        let service = crate::voice::VoiceService::new();
+                        service
+                            .synthesize(&text, voice, output.map(Into::into))
+                            .map_err(|e| anyhow::anyhow!("{e}"))
+                    },
+                    move |request_id, result| {
+                        Ok(ServerEvent::VoiceSynthesized {
+                            request_id,
+                            path: result?.to_string_lossy().into_owned(),
+                        })
+                    },
+                )
+                .await
+            }
+            ClientMessage::VoiceSessionStart {
+                request_id,
+                config,
+                agent,
+            } => {
+                let session_id = format!("vs_{request_id}");
+                // Stop any existing session with the same id.
+                if let Some(existing) = self.voice_sessions.remove(&session_id) {
+                    existing.stop().await;
+                }
+
+                let mut settings = self.voice.config();
+                if let Some(update) = config.as_ref() {
+                    settings.apply(update);
+                }
+                settings.normalize();
+
+                // Fail now, with something actionable, rather than after the
+                // first recording.
+                if settings.stt_provider == "whisper_cpp" {
+                    crate::voice::stt::WhisperCpp::with_model_dir(
+                        crate::voice::download::directory(
+                            &settings,
+                            crate::voice::download::DownloadKind::SttModel,
+                        ),
+                    )
+                    .resolve_model(settings.stt_model.as_deref())
+                    .map_err(|error| anyhow::anyhow!("{error}"))?;
+                }
+
+                // Persist the session's chosen settings so standalone modes and
+                // the next session share them.
+                self.voice.save_config(&settings)?;
+
+                let mut live_settings = crate::voice::live::LiveSettings::new(
+                    crate::voice::stt::provider_for(&settings),
+                    crate::voice::tts::provider_for(&settings),
+                );
+                live_settings.model = settings.stt_model.clone();
+                live_settings.voice = settings.voice.clone();
+                live_settings.recognition_language = if settings.recognition_language == "auto" {
+                    None
+                } else {
+                    Some(settings.recognition_language.clone())
+                };
+                live_settings.audio_input = settings.audio_input.clone();
+                live_settings.audio_output = settings.audio_output.clone();
+                live_settings.length_scale = 1.0 / settings.speech_speed.max(0.1);
+
+                // The responder speaks the reply using the conversation model.
+                let model = self.model.clone();
+                let responder_runtime = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .enable_all()
+                    .build()
+                    .expect("voice responder runtime");
+                let session = crate::voice::live::VoiceSession::start(
+                    live_settings,
+                    make_voice_responder(model, agent, responder_runtime),
+                );
+
+                // Stream status/turns back to the client until the stream closes.
+                let controller = session.controller();
+                let replies = self.replies.0.clone();
+                let session_id_forward = session_id.clone();
+                let mut status_rx = session.status_rx;
+                let mut turns_rx = session.turns_rx;
+                tokio::spawn(async move {
+                    loop {
+                        tokio::select! {
+                            Some(status) = status_rx.recv() => {
+                                if replies
+                                    .send(ServerEvent::VoiceSessionStatus { session: session_id_forward.clone(), status })
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                            Some(turn) = turns_rx.recv() => {
+                                if replies
+                                    .send(ServerEvent::VoiceTurn { session: session_id_forward.clone(), turn })
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                            else => break,
+                        }
+                    }
+                });
+
+                self.voice_sessions
+                    .insert(session_id.clone(), VoiceSessionHandle { controller });
+
+                write_event(
+                    stdout,
+                    ServerEvent::VoiceSessionStarted {
+                        request_id,
+                        session: session_id,
+                    },
+                )
+                .await
+            }
+            ClientMessage::VoiceSessionStop {
+                request_id,
+                session,
+            } => {
+                if let Some(handle) = self.voice_sessions.remove(&session) {
+                    handle.stop().await;
+                }
+                write_event(
+                    stdout,
+                    ServerEvent::VoiceSessionStopped {
+                        request_id,
+                        session,
+                    },
+                )
+                .await
+            }
+            ClientMessage::VoiceSessionMute {
+                request_id: _request_id,
+                session,
+                muted,
+            } => {
+                if let Some(handle) = self.voice_sessions.get(&session) {
+                    handle.controller.set_muted(muted).await;
+                }
+                Ok(())
+            }
+            ClientMessage::VoiceSessionInterrupt {
+                request_id: _request_id,
+                session,
+            } => {
+                if let Some(handle) = self.voice_sessions.get(&session) {
+                    handle.controller.interrupt().await;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Spawn a blocking voice operation (transcribe/synthesize) and write a
+    /// typed reply when it completes. The blocking work runs off the read loop.
+    async fn run_voice_background<W, F, T, G>(
+        &self,
+        request_id: String,
+        _stdout: &mut W,
+        work: F,
+        events: G,
+    ) -> Result<()>
+    where
+        W: AsyncWriteExt + Unpin,
+        F: FnOnce() -> Result<T> + Send + 'static,
+        T: Send + 'static,
+        G: FnOnce(String, Result<T>) -> Result<ServerEvent> + Send + 'static,
+    {
+        let replies = self.replies.0.clone();
+        tokio::spawn(async move {
+            let result = tokio::task::spawn_blocking(work)
+                .await
+                .unwrap_or_else(|join_error| Err(anyhow::anyhow!(join_error.to_string())));
+            match events(request_id.clone(), result) {
+                Ok(event) => {
+                    let _ = replies.send(event).await;
+                }
+                Err(error) => {
+                    let _ = replies
+                        .send(ServerEvent::Error {
+                            request_id: Some(request_id),
+                            message: format!("{error:#}"),
+                            category: ErrorCategory::Transient,
+                        })
+                        .await;
+                }
+            }
+        });
+        Ok(())
+    }
+}
+
+/// Build the closure that turns a spoken turn into a spoken reply via the
+/// configured conversation model. It keeps a bounded message history passed in
+/// with each turn and streams the model's reply, then returns its sentences.
+fn make_voice_responder(
+    model: crate::model::DynamicModel,
+    _agent: Option<String>,
+    runtime: tokio::runtime::Runtime,
+) -> impl Fn(crate::voice::live::AgentTurn) -> Vec<String> + Send + Sync + 'static {
+    move |turn| {
+        use crate::context::{Message, MessageRole};
+        use futures_util::StreamExt;
+
+        // If the turn was superseded (barge-in) before the model answered,
+        // drop the response so no stale audio plays.
+        if turn.cancel.is_cancelled() {
+            return Vec::new();
+        }
+
+        let agent_prompt = _agent.as_deref().map(|agent_id| {
+            format!(
+                "You are the speaking voice of the Luma agent named \"{agent_id}\". \
+                 Answer the user's spoken question conversationally and briefly, \
+                 in plain spoken text."
+            )
+        });
+        let system = agent_prompt.unwrap_or_else(|| {
+            "You are Luma's voice assistant. Answer the user's spoken question \
+             conversationally and briefly, in plain spoken text."
+                .to_string()
+        });
+
+        let mut messages: Vec<Message> = Vec::new();
+        messages.push(Message {
+            role: MessageRole::System,
+            content: system,
+        });
+        // Bounded history so long sessions don't grow the prompt forever.
+        let history = turn.history.iter().rev().take(20).rev();
+        for item in history {
+            messages.push(Message {
+                role: match item.role {
+                    crate::voice::live::Role::User => MessageRole::User,
+                    crate::voice::live::Role::Assistant => MessageRole::Assistant,
+                },
+                content: item.text.clone(),
+            });
+        }
+        // Ensure the latest user turn is present even if history was truncated.
+        if !turn.history.iter().any(|h| h.text == turn.transcript) {
+            messages.push(Message {
+                role: MessageRole::User,
+                content: turn.transcript.clone(),
+            });
+        }
+
+        let request = crate::model::CompletionRequest { messages };
+        let mut chunks = Vec::new();
+        let stream = model.stream(request);
+        // Drive the async stream on the shared responder runtime.
+        let result = runtime.block_on(async {
+            let mut stream = match stream.await {
+                Ok(stream) => stream,
+                Err(_) => return Err(anyhow::anyhow!("model stream failed")),
+            };
+            while let Some(chunk) = stream.next().await {
+                match chunk {
+                    Ok(text) => chunks.push(text),
+                    Err(_) => return Err(anyhow::anyhow!("model stream item failed")),
+                }
+            }
+            Ok(())
+        });
+        if result.is_err() {
+            return vec!["Sorry, I couldn't respond just now.".to_string()];
+        }
+        let reply = chunks.concat();
+        let reply = reply.trim();
+        if reply.is_empty() {
+            return Vec::new();
+        }
+        // Return sentence chunks so TTS can start before the full utterance.
+        crate::voice::live::sentence_chunks(reply)
+    }
 }
 
 // ============================================================

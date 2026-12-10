@@ -4,7 +4,10 @@ use std::{collections::BTreeMap, path::Path};
 use crate::mcp::catalog::{Catalog, CatalogEntry, CatalogOption};
 
 pub fn handles(args: &[String]) -> bool {
-    matches!(args.first().map(String::as_str), Some("plugins" | "mcp"))
+    matches!(
+        args.first().map(String::as_str),
+        Some("plugins" | "mcp" | "voice")
+    )
 }
 
 pub fn run(args: &[String]) -> Result<()> {
@@ -273,6 +276,229 @@ pub fn run(args: &[String]) -> Result<()> {
                     tool.name, tool.description, tool.input_schema
                 );
             }
+        }
+        ("voice", "config" | "list") => {
+            let settings = crate::voice::config::load();
+            println!("STT provider:    {}", settings.stt_provider);
+            println!(
+                "STT model:       {}",
+                settings.stt_model.as_deref().unwrap_or("(default)")
+            );
+            println!(
+                "STT model dir:   {}",
+                settings.stt_model_dir.as_deref().unwrap_or("(default)")
+            );
+            println!("Recognition lang: {}", settings.recognition_language);
+            println!("TTS provider:    {}", settings.tts_provider);
+            println!(
+                "TTS voice:       {}",
+                settings.voice.as_deref().unwrap_or("(default)")
+            );
+            println!(
+                "TTS voice dir:   {}",
+                settings.tts_voice_dir.as_deref().unwrap_or("(default)")
+            );
+            println!("Synthesis lang:  {}", settings.synthesis_language);
+            println!("Speech speed:    {}", settings.speech_speed);
+            println!(
+                "Audio input:     {}",
+                settings.audio_input.as_deref().unwrap_or("(default)")
+            );
+            println!(
+                "Audio output:    {}",
+                settings.audio_output.as_deref().unwrap_or("(default)")
+            );
+        }
+        ("voice", "models") => {
+            let catalog = crate::voice::VoiceService::new().catalog();
+            if catalog.stt_models.is_empty() {
+                println!(
+                    "No STT models installed. Put whisper.cpp ggml-*.bin files in {:?} and set the model dir, or pass --model to `voice transcribe`.",
+                    crate::voice::engine::stt_model_dir()
+                );
+            }
+            for model in catalog.stt_models {
+                println!("STT: {}  ({})", model.id, model.path);
+            }
+            if catalog.tts_voices.is_empty() {
+                println!(
+                    "No TTS voices installed. Put Piper .onnx voices in {:?}.",
+                    crate::voice::engine::tts_voice_dir()
+                );
+            }
+            for voice in catalog.tts_voices {
+                println!(
+                    "TTS: {}  [{}]  ({})",
+                    voice.name,
+                    voice.language.as_deref().unwrap_or("?"),
+                    voice.path.as_deref().unwrap_or("system")
+                );
+            }
+        }
+        ("voice", "voices") => {
+            let catalog = crate::voice::VoiceService::new().catalog();
+            for voice in catalog.tts_voices {
+                println!(
+                    "{}  {}  {}",
+                    voice.id,
+                    voice.language.as_deref().unwrap_or("?"),
+                    if voice.has_config { "piper" } else { "system" }
+                );
+            }
+        }
+        ("voice", "devices") => {
+            let service = crate::voice::VoiceService::new();
+            println!("Input devices:");
+            let inputs = service.devices(crate::voice::audio::DeviceKind::Input);
+            for device in inputs {
+                println!(
+                    "  {}  {}",
+                    device.id,
+                    if device.is_default { "(default)" } else { "" }
+                );
+            }
+            println!("Output devices:");
+            let outputs = service.devices(crate::voice::audio::DeviceKind::Output);
+            for device in outputs {
+                println!(
+                    "  {}  {}",
+                    device.id,
+                    if device.is_default { "(default)" } else { "" }
+                );
+            }
+        }
+        ("voice", "transcribe") => {
+            // luma voice transcribe <file.wav> [--model PATH] [--lang en]
+            let file = one(values, "luma voice transcribe <file.wav>")?;
+            let mut model = None;
+            let mut language = None;
+            let mut rest = values.iter().skip(1);
+            while let Some(value) = rest.next() {
+                match value.as_str() {
+                    "--model" => model = rest.next().map(String::as_str),
+                    "--lang" => language = rest.next().map(String::as_str),
+                    _ => bail!("unknown option `{value}`; use --model PATH and --lang en"),
+                }
+            }
+            let service = crate::voice::VoiceService::new();
+            let result = service.transcribe_file(
+                Path::new(file),
+                model.map(str::to_string),
+                language.map(str::to_string),
+            )?;
+            println!(
+                "[{}] {}",
+                result.language.as_deref().unwrap_or("?"),
+                result.text
+            );
+            for segment in &result.segments {
+                println!(
+                    "  {:6.2}->{:6.2}  {}",
+                    segment.start, segment.end, segment.text
+                );
+            }
+        }
+        ("voice", "say") => {
+            // luma voice say <text> [--voice ID] [--out path.wav]
+            let text = values.first().map(String::as_str).unwrap_or_default();
+            if text.is_empty() && values.len() > 1 {
+                bail!("usage: luma voice say <text> [--voice ID] [--out path.wav]");
+            }
+            let mut voice = None;
+            let mut output = None;
+            let mut rest = values.iter().skip(1);
+            while let Some(value) = rest.next() {
+                match value.as_str() {
+                    "--voice" => voice = rest.next().map(String::as_str),
+                    "--out" => output = rest.next().map(String::as_str),
+                    _ => {}
+                }
+            }
+            let service = crate::voice::VoiceService::new();
+            let path = service.synthesize(
+                text,
+                voice.map(str::to_string),
+                output.map(std::path::PathBuf::from),
+            )?;
+            println!("Synthesized to {}.", path.display());
+            // Play it back on the configured output device, waiting for it to finish.
+            let backend = crate::voice::audio::default_backend();
+            let mut playback = backend
+                .play(&path)
+                .map_err(|error| anyhow::anyhow!("playback failed: {error}"))?;
+            while playback.is_running() {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+        ("voice", "set") => {
+            // luma voice set <key> <value>
+            let key = one(values, "luma voice set <key> <value>")?;
+            let value = values
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| anyhow::anyhow!("luma voice set <key> <value> requires a value"))?;
+            let service = crate::voice::VoiceService::new();
+            let mut settings = service.config();
+            match key {
+                "stt_model" => settings.stt_model = Some(value.to_string()),
+                "stt_model_dir" => settings.stt_model_dir = Some(value.to_string()),
+                "recognition_language" => settings.recognition_language = value.to_string(),
+                "stt_provider" => settings.stt_provider = value.to_string(),
+                "tts_model" => settings.tts_model = Some(value.to_string()),
+                "tts_voice_dir" => settings.tts_voice_dir = Some(value.to_string()),
+                "tts_provider" => settings.tts_provider = value.to_string(),
+                "voice" => settings.voice = Some(value.to_string()),
+                "synthesis_language" => settings.synthesis_language = value.to_string(),
+                "speech_speed" => {
+                    settings.speech_speed = value
+                        .parse()
+                        .map_err(|_| anyhow::anyhow!("speech_speed must be a number"))?
+                }
+                "audio_input" => settings.audio_input = Some(value.to_string()),
+                "audio_output" => settings.audio_output = Some(value.to_string()),
+                _ => bail!("unknown voice setting `{key}`"),
+            }
+            settings.normalize();
+            service.save_config(&settings)?;
+            println!("Saved voice setting {key}={value}.");
+        }
+        ("voice", "live") => {
+            let service = crate::voice::VoiceService::new();
+            let settings = service.config();
+            let stt = crate::voice::stt::provider_for(&settings);
+            if !stt.available() {
+                bail!(
+                    "{}",
+                    stt.availability_hint()
+                        .unwrap_or_else(|| "STT unavailable".into())
+                );
+            }
+            let mut live_settings = crate::voice::live::LiveSettings::new(
+                stt,
+                crate::voice::tts::provider_for(&settings),
+            );
+            live_settings.model = settings.stt_model.clone();
+            live_settings.voice = settings.voice.clone();
+            live_settings.recognition_language = if settings.recognition_language == "auto" {
+                None
+            } else {
+                Some(settings.recognition_language.clone())
+            };
+            live_settings.audio_input = settings.audio_input.clone();
+            live_settings.audio_output = settings.audio_output.clone();
+
+            let session = crate::voice::live::VoiceSession::start(live_settings, |turn| {
+                vec![format!(
+                    "I heard: {}. This is a local live conversation.",
+                    turn.transcript
+                )]
+            });
+            println!("Listening. Press Ctrl-C to stop.");
+            println!("(This CLI mode requires a configured STT model and microphone.)");
+            // Block until the process is interrupted.
+            std::thread::sleep(std::time::Duration::from_secs(u64::MAX));
+            let _ = session;
         }
         _ => bail!("unknown {group} command `{action}`; run `luma {group} --help`"),
     }

@@ -17,6 +17,9 @@ declare global {
       setWorkspace(path: string): Promise<{ path: string }>;
       chooseWorkspace(): Promise<{ path: string; canceled?: boolean }>;
       listWorkspaceFiles(): Promise<import("./App").WorkspaceNode[]>;
+      getCacheDirectory(): Promise<string>;
+      listCacheFiles(): Promise<import("./App").WorkspaceNode[]>;
+      readCacheFile(path: string): Promise<string>;
       openWorkspaceTerminal(): Promise<{ ok: boolean }>;
       startTerminal(cols: number, rows: number): Promise<{ id: string }>;
       writeTerminal(id: string, data: string): Promise<{ ok: boolean }>;
@@ -34,6 +37,13 @@ declare global {
       getTaskActions(id: string): Promise<TaskActionRecord[]>;
       reconcileTaskActions(id: string, acknowledgement: string): Promise<number>;
       getUsageSummary(agentId: string): Promise<UsageSummary>;
+      getNotifications(limit?: number, unreadOnly?: boolean): Promise<{ notifications: import("../../shared/protocol").NotificationRecord[]; unread: number }>;
+      /** Marks the given notifications read, or all when `ids` is null. Resolves to the unread count. */
+      markNotificationsRead(ids: string[] | null): Promise<number>;
+      getNotificationSettings(): Promise<import("../../shared/protocol").NotificationSettings>;
+      saveNotificationSettings(settings: import("../../shared/protocol").NotificationSettings): Promise<import("../../shared/protocol").NotificationSettings>;
+      getGatewayAutostart(): Promise<import("../../shared/protocol").AutostartStatus>;
+      setGatewayAutostart(enabled: boolean): Promise<import("../../shared/protocol").AutostartStatus>;
       getRuntimeEvents(agentId: string, sequence?: number): Promise<RuntimeEvent[]>;
       createTask(input: { agentId: string; request: string; workspace?: string; conversationId?: string }): Promise<TaskRecord>;
       cancelTask(id: string): Promise<TaskRecord>;
@@ -57,7 +67,7 @@ declare global {
       retryTask(id: string): Promise<TaskRecord>;
       renameTask(id: string, title: string): Promise<TaskRecord>;
       deleteTask(id: string): Promise<boolean>;
-      getSkills(): Promise<{ name: string; content: string }[]>;
+      getSkills(): Promise<{ name: string; content: string; source: "personal" | "built-in" }[]>;
       createSkill(name: string, description: string, instructions: string): Promise<{ name: string; content: string }>;
       saveSkill(name: string, content: string): Promise<{ name: string; content: string }>;
       deleteSkill(name: string): Promise<{ deleted: boolean }>;
@@ -85,9 +95,33 @@ declare global {
       deleteSchedule(id: string): Promise<boolean>;
       setScheduleEnabled(id: string, enabled: boolean): Promise<ScheduleRecord>;
       getEventTriggers(agentId?: string): Promise<EventTriggerRecord[]>;
-      createEventTrigger(input: { agentId: string; title: string; prompt: string; eventType: EventTriggerRecord["event_type"]; cooldownSeconds: number }): Promise<EventTriggerRecord>;
+      createEventTrigger(input: { agentId: string; title: string; prompt: string; eventType: EventTriggerRecord["event_type"]; cooldownSeconds: number; sourceId?: string | null; pathFilter?: string[] }): Promise<EventTriggerRecord>;
+      getEventSources(agentId?: string): Promise<import("../../shared/protocol").EventSourceRecord[]>;
+      /** `token` is the webhook secret, returned only here. */
+      createEventSource(input: { agentId: string; kind: import("../../shared/protocol").EventSourceKind; title: string; workspace?: string | null }): Promise<{ source: import("../../shared/protocol").EventSourceRecord; token: string | null }>;
+      setEventSourceEnabled(id: string, enabled: boolean): Promise<import("../../shared/protocol").EventSourceRecord>;
+      deleteEventSource(id: string): Promise<boolean>;
+      getProposals(includeResolved?: boolean): Promise<import("../../shared/protocol").ProposalRecord[]>;
+      /** Accept (queues the action as a task) or dismiss a Teammate's suggestion. */
+      resolveProposal(id: string, accept: boolean): Promise<{ proposal: import("../../shared/protocol").ProposalRecord; task: TaskRecord | null }>;
       deleteEventTrigger(id: string): Promise<boolean>;
       setEventTriggerEnabled(id: string, enabled: boolean): Promise<EventTriggerRecord>;
+      getVoiceConfig(): Promise<import("../../shared/protocol").VoiceConfig>;
+      saveVoiceConfig(config: import("../../shared/protocol").VoiceConfig): Promise<import("../../shared/protocol").VoiceConfig>;
+      getVoiceDevices(kind: "input" | "output"): Promise<import("../../shared/protocol").VoiceDeviceInfo[]>;
+      getVoiceCatalog(): Promise<{ sttModels: import("../../shared/protocol").VoiceModelInfo[]; ttsVoices: import("../../shared/protocol").VoiceVoiceInfo[] }>;
+      transcribeVoice(audio: string, model: string | null, language: string | null): Promise<import("../../shared/protocol").VoiceTranscription>;
+      /** Resolves to the path of the synthesized WAV file. */
+      synthesizeVoice(text: string, voice: string | null, output?: string | null): Promise<string>;
+      /** Starts a live voice conversation; status and turns arrive through `onEvent`. Resolves to the session id. */
+      getVoiceDownloads(): Promise<import("../../shared/protocol").VoiceDownloadInfo[]>;
+      /** Resolves once the download has started; progress arrives through `onEvent` as `voice_download_progress`. */
+      startVoiceDownload(id: string): Promise<void>;
+      cancelVoiceDownload(id: string): void | Promise<void>;
+      startVoiceSession(config?: import("../../shared/protocol").VoiceConfig | null, agent?: string | null): Promise<string>;
+      stopVoiceSession(session: string): Promise<{ ok: boolean }>;
+      muteVoiceSession(session: string, muted: boolean): void | Promise<void>;
+      interruptVoiceSession(session: string): void | Promise<void>;
       getProviders(): Promise<SetupProvider[]>;
 
       getModels(

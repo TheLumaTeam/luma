@@ -38,7 +38,7 @@ export function parseToolInput(name: string, input: string): Record<string, unkn
   return parseObject(unprefixed) ?? plainInput(name, unprefixed);
 }
 
-function field(data: Record<string, unknown> | null, keys: string[]) {
+export function field(data: Record<string, unknown> | null, keys: string[]) {
   for (const key of keys) {
     const value = data?.[key];
     if (typeof value === "string" && value.trim()) return value.trim();
@@ -46,20 +46,26 @@ function field(data: Record<string, unknown> | null, keys: string[]) {
   return null;
 }
 
-function fileName(path: string | null) {
+export function fileName(path: string | null) {
   if (!path) return null;
   const parts = path.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
   const last = parts[parts.length - 1];
   return !last || last === "." ? null : last;
 }
 
-function site(url: string | null) {
+export function site(url: string | null) {
   if (!url) return null;
   try { return new URL(url).hostname.replace(/^www\./, "") || null; }
   catch { return null; }
 }
 
-function shorten(value: string, max = 70) {
+/** "pages/drafts/event-landing.html" → "event landing". */
+function pageName(value: string | null) {
+  const base = fileName(value)?.replace(/\.html?$/i, "");
+  return base ? shorten(base.replace(/[-_]+/g, " ").trim(), 48) || null : null;
+}
+
+export function shorten(value: string, max = 70) {
   const single = value.replace(/\s+/g, " ");
   return single.length > max ? `${single.slice(0, max - 1)}…` : single;
 }
@@ -111,6 +117,7 @@ export const FIXED: Record<string, string> = {
   cache_write: "Saved work",
   cache_create_directory: "Made a folder for saved work",
   cache_delete: "Removed saved work",
+  list_pages: "Looked through the Pages",
   list_routines: "Checked routines",
   load_routine: "Used a routine",
   propose_skill: "Drafted a skill",
@@ -118,7 +125,10 @@ export const FIXED: Record<string, string> = {
   list_scheduled_tasks: "Checked the schedule",
   schedule_task: "Scheduled a task",
   cancel_scheduled_task: "Cancelled a scheduled task",
-  create_monitor: "Set up a recurring check",
+  create_monitor: "Set up a check",
+  list_monitors: "Checked its monitors",
+  stop_monitor: "Stopped a check",
+  propose_action: "Suggested something for you to approve",
   add_task_dependency: "Ordered teammates' tasks",
   create_team: "Created a team",
   add_team_member: "Added someone to a team",
@@ -160,6 +170,11 @@ export function friendlyToolLabel(name: string, input: string): string {
       const pattern = field(data, ["pattern", "query", "regex", "text"]);
       // Words read fine; a regular expression is noise to most people.
       return pattern && /^[\p{L}\p{N} '’-]+$/u.test(pattern) ? `Searched the files for “${shorten(pattern, 48)}”` : "Searched the files";
+    }
+    case "read_page": case "save_page": case "delete_page": {
+      const page = pageName(field(data, ["name", "path"]));
+      const verb = name === "read_page" ? "Read" : name === "save_page" ? "Saved" : "Deleted";
+      return page ? `${verb} the ${page} Page` : `${verb} a Page`;
     }
     case "load_skill": {
       const skill = field(data, ["name", "skill"]);

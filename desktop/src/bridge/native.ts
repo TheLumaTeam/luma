@@ -44,6 +44,12 @@ export function createNativeMethods({ call, subscribe }: NativeDeps): Partial<Wi
       subscribe<{ id: string; code: number | null; signal: NodeJS.Signals | null }>("luma:terminal-exit", callback),
 
     getNotificationPreferences: () => call<import("../notificationPreferences").NotificationPreferences>("get_notification_preferences"),
+    getCacheDirectory: () => call<string>("get_cache_directory"),
+    listCacheFiles: () => call<import("../App").WorkspaceNode[]>("list_cache_files"),
+    readCacheFile: async (path: unknown) => {
+      if (typeof path !== "string" || !path.trim()) throw new Error("Invalid Luma cache path.");
+      return call<string>("read_cache_file", { path });
+    },
     setNotificationPreferences: async (preferences: import("../notificationPreferences").NotificationPreferences) => {
       const saved = await call<import("../notificationPreferences").NotificationPreferences>("set_notification_preferences", { value: preferences });
       if (typeof window !== "undefined") {

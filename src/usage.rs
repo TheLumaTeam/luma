@@ -343,7 +343,16 @@ mod tests {
         // Return the database to the previous schema.
         rusqlite::Connection::open(&path)
             .unwrap()
-            .execute_batch("DROP TABLE usage_records; PRAGMA user_version = 12;")
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                DROP TABLE proposals;
+                DROP TABLE event_trigger_backlog; DROP TABLE event_source_deliveries;
+                DROP TABLE event_source_files; DROP TABLE event_sources;
+                CREATE TABLE event_triggers_v14 AS SELECT id,agent_id,title,prompt,event_type,cooldown_seconds,enabled,last_triggered_at,created_after_sequence,created_at FROM event_triggers;
+                DROP TABLE event_triggers; ALTER TABLE event_triggers_v14 RENAME TO event_triggers;
+                DROP TABLE notifications; DROP TABLE settings; DROP TABLE usage_records;
+                PRAGMA user_version = 12;",
+            )
             .unwrap();
         let store = RuntimeStore::open(&path).unwrap();
         let totals = store.usage_totals(&agent, Some(&task), None).unwrap();

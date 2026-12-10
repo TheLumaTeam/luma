@@ -23,6 +23,10 @@ impl Tool for ListDirectory {
         "list_directory"
     }
 
+    fn is_read_only(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
         "List files and directories recursively, respecting .gitignore. \
          Input is JSON: {\"path\":\"dir\",\"depth\":2} or a plain path string. \

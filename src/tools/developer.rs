@@ -36,6 +36,10 @@ impl Tool for GitLog {
     fn name(&self) -> &str {
         "git_log"
     }
+
+    fn is_read_only(&self) -> bool {
+        true
+    }
     fn description(&self) -> &str {
         "Show recent commits with hash, author, date, and subject. JSON input: {\"path\":\"optional repo\",\"limit\":10} (limit is capped at 50). Read-only."
     }
@@ -59,6 +63,10 @@ impl Tool for GitLog {
 impl Tool for GitShow {
     fn name(&self) -> &str {
         "git_show"
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
     }
     fn description(&self) -> &str {
         "Inspect a commit or object without changing the worktree. JSON input: {\"path\":\"optional repo\",\"revision\":\"HEAD\",\"file\":\"optional path\"}. Defaults to HEAD."
@@ -84,6 +92,10 @@ impl Tool for GitShow {
 impl Tool for GitBlame {
     fn name(&self) -> &str {
         "git_blame"
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
     }
     fn description(&self) -> &str {
         "Show line-by-line commit attribution for a tracked file. JSON input: {\"path\":\"repo\",\"file\":\"src/main.rs\",\"range\":\"10,30\"}. Read-only."
@@ -115,6 +127,10 @@ impl Tool for GitBranches {
     fn name(&self) -> &str {
         "git_branches"
     }
+
+    fn is_read_only(&self) -> bool {
+        true
+    }
     fn description(&self) -> &str {
         "List local and remote Git branches with their latest commit. JSON input: {\"path\":\"optional repo\"}. Read-only."
     }
@@ -131,6 +147,10 @@ impl Tool for GitBranches {
 impl Tool for FileMetadata {
     fn name(&self) -> &str {
         "file_metadata"
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
     }
     fn description(&self) -> &str {
         "Inspect a file or directory's metadata (type, size, modified time, permissions, symlink status). JSON input: {\"path\":\"path/to/item\"}. Does not read file contents."
@@ -186,6 +206,10 @@ impl Tool for FindTodos {
     fn name(&self) -> &str {
         "find_todos"
     }
+
+    fn is_read_only(&self) -> bool {
+        true
+    }
     fn description(&self) -> &str {
         "Find TODO, FIXME, XXX, HACK, and NOTE comments across the workspace. JSON input: {\"path\":\"optional directory\",\"glob\":\"optional file glob\"}. Results are capped."
     }
@@ -240,6 +264,10 @@ impl Tool for FindTodos {
 impl Tool for CountLines {
     fn name(&self) -> &str {
         "count_lines"
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
     }
     fn description(&self) -> &str {
         "Count source lines by file extension while respecting ignore files and skipping common build/vendor directories. JSON input: {\"path\":\"optional directory\",\"glob\":\"optional glob such as *.rs\"}. Capped at 2,000 files."
@@ -325,6 +353,10 @@ impl Tool for CountLines {
 impl Tool for InspectProject {
     fn name(&self) -> &str {
         "inspect_project"
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
     }
     fn description(&self) -> &str {
         "Identify project manifests and summarize available scripts/targets. Supports Cargo, Node, Python, Flutter/Dart, Go, and Swift manifests. JSON input: {\"path\":\"optional project directory\"}."

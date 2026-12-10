@@ -1012,6 +1012,7 @@ async fn run_with(replace_confirmed: bool) -> Result<()> {
         providers: saved_providers,
         provider_api_keys,
         pricing: existing_config.pricing,
+        ..Default::default()
     };
 
     // --------------------------------------------------

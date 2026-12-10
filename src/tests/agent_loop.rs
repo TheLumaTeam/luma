@@ -4,6 +4,7 @@
 //! working directory, with auto-confirmation. No network, no real model,
 //! no user filesystem.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
 
@@ -35,6 +36,28 @@ impl crate::react::ReActTrait for FailingReAct {
         _cancel: CancellationToken,
     ) -> anyhow::Result<ReActAction> {
         anyhow::bail!("invalid ReAct response")
+    }
+}
+
+struct FailingAfterAction {
+    calls: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl crate::react::ReActTrait for FailingAfterAction {
+    async fn next_action(
+        &self,
+        _messages: Vec<crate::context::Message>,
+        _cancel: CancellationToken,
+    ) -> anyhow::Result<ReActAction> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            Ok(ReActAction::Tool {
+                name: "list_directory".into(),
+                input: ".".into(),
+            })
+        } else {
+            anyhow::bail!("simulated truncated ReAct response")
+        }
     }
 }
 
@@ -414,6 +437,74 @@ async fn a_react_failure_falls_back_to_a_direct_answer() {
 }
 
 #[tokio::test]
+async fn a_react_failure_after_work_started_does_not_claim_the_task_is_done() {
+    in_temp_dir(|dir| async move {
+        std::fs::write(dir.join("marker.txt"), "work already started").unwrap();
+        let mut tools = ToolRegistry::new();
+        tools.register(ListDirectory);
+        let model = MockModel::new(vec!["This must not be used as a fake completion.".into()]);
+        let mut agent = Agent::new(
+            model,
+            FailingAfterAction {
+                calls: AtomicUsize::new(0),
+            },
+            tools,
+            History::default(),
+            String::new(),
+        );
+        let (event_tx, mut event_rx) = mpsc::channel::<AgentEvent>(32);
+        let (input_tx, input_rx) = mpsc::channel::<String>(4);
+        let (_confirmation_tx, confirmation_rx) = mpsc::channel::<Confirmation>(4);
+        let (_question_tx, question_rx) = mpsc::channel::<QuestionAnswer>(4);
+        let shutdown = CancellationToken::new();
+        let request_cancel = crate::session::RequestCancellation::new(shutdown.clone());
+        let handle = tokio::spawn(async move {
+            agent
+                .run(
+                    input_rx,
+                    event_tx,
+                    shutdown,
+                    request_cancel,
+                    confirmation_rx,
+                    question_rx,
+                )
+                .await
+        });
+        input_tx.send("inspect this project".into()).await.unwrap();
+
+        let mut events = Vec::new();
+        loop {
+            let event = tokio::time::timeout(tokio::time::Duration::from_secs(2), event_rx.recv())
+                .await
+                .expect("failed task should finish")
+                .expect("agent event channel should remain open");
+            let finished = matches!(event, AgentEvent::Finished);
+            events.push(event);
+            if finished {
+                break;
+            }
+        }
+
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::ToolStarted { name, .. } if name == "list_directory"
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Error(message) if message.contains("task is incomplete")
+        )));
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            AgentEvent::TextDelta(text) if text.contains("fake completion")
+        )));
+
+        drop(input_tx);
+        let _ = handle.await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn ask_question_waits_for_matching_answer_and_records_observation() {
     let tools = crate::tools::default_registry();
     let model = MockModel::new(vec![
@@ -711,6 +802,41 @@ async fn test_a_inspect() {
         .await;
 
         assert!(tool_names(&events).contains(&"read_file".to_string()));
+        assert!(errors(&events).is_empty(), "errors: {:?}", errors(&events));
+        assert!(matches!(events.last(), Some(AgentEvent::Finished)));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn agent_does_not_force_a_final_answer_after_twelve_actions() {
+    in_temp_dir(|dir| async move {
+        std::fs::write(dir.join("marker.txt"), "inspection target").unwrap();
+        let mut actions = (0..13)
+            .map(|_| ReActAction::Tool {
+                name: "list_directory".into(),
+                input: ".".into(),
+            })
+            .collect::<Vec<_>>();
+        actions.push(ReActAction::Answer {
+            content: "All thirteen inspection steps are complete.".into(),
+        });
+
+        let events =
+            run_agent_once(actions, vec![], "inspect this project thoroughly", vec![]).await;
+
+        assert_eq!(
+            tool_names(&events)
+                .iter()
+                .filter(|name| name.as_str() == "list_directory")
+                .count(),
+            13,
+            "the agent must continue past the old twelve-step cutoff"
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::TextDelta(text) if text == "All thirteen inspection steps are complete."
+        )));
         assert!(errors(&events).is_empty(), "errors: {:?}", errors(&events));
         assert!(matches!(events.last(), Some(AgentEvent::Finished)));
     })

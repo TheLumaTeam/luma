@@ -156,7 +156,13 @@ fn every_request_type_is_listed_and_others_are_refused() {
         approval_resolve memory_list memory_add memory_delete schedules_list check_in_set \
         schedule_create schedule_set_enabled schedule_delete event_triggers_list \
         event_trigger_create event_trigger_set_enabled event_trigger_delete get_providers \
-        get_models get_setup_config save_setup_config set_model set_session_model";
+        get_models get_setup_config save_setup_config set_model set_session_model \
+        notifications_list notifications_mark_read notification_settings_get \
+        notification_settings_save gateway_autostart event_sources_list event_source_create \
+        event_source_set_enabled event_source_delete proposals_list proposal_resolve \
+        voice_config voice_save_config voice_devices voice_catalog voice_transcribe \
+        voice_synthesize voice_session_start voice_session_stop voice_downloads \
+        voice_download_start";
     for name in listed.split_whitespace() {
         assert!(crate::allowlist::reply_for(name).is_some(), "{name}");
     }

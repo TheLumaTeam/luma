@@ -116,4 +116,34 @@ describe("protocol bridge", () => {
     }
     expect(missing).toEqual([]);
   });
+  test("live voice session requests and push events", async () => {
+    const f = fake({
+      voice_session_start: reply("voice_session_started", { session: "vs_r" }),
+      voice_session_stop: reply("voice_session_stopped", { session: "vs_r" }),
+    });
+    expect(await f.luma.startVoiceSession(null, "helper")).toBe("vs_r");
+    await f.luma.muteVoiceSession("vs_r", true);
+    await f.luma.interruptVoiceSession("vs_r");
+    expect(await f.luma.stopVoiceSession("vs_r")).toEqual({ ok: true });
+    expect(f.sent().map((m) => m.type)).toEqual(["voice_session_start", "voice_session_mute", "voice_session_interrupt", "voice_session_stop"]);
+    expect(f.sent()[0].data).toMatchObject({ config: null, agent: "helper" });
+    expect(f.sent()[1].data).toMatchObject({ session: "vs_r", muted: true });
+
+    const seen: any[] = [];
+    f.luma.onEvent((event: unknown) => seen.push(event));
+    f.emit({ type: "voice_turn", data: { session: "vs_r", turn: { role: "user", text: "hi" } } });
+    f.emit({ type: "voice_session_status", data: { session: "vs_r", status: { phase: "listening", muted: false, activity: 12, message: null } } });
+    expect(seen.map((e) => e.type)).toEqual(["voice_turn", "voice_session_status"]);
+  });
+  test("voice downloads list, start and cancel", async () => {
+    const f = fake({
+      voice_downloads: reply("voice_downloads", { items: [] }),
+      voice_download_start: reply("voice_download_started", { id: "whisper-base.en" }),
+    });
+    expect(await f.luma.getVoiceDownloads()).toEqual([]);
+    await f.luma.startVoiceDownload("whisper-base.en");
+    await f.luma.cancelVoiceDownload("whisper-base.en");
+    expect(f.sent().map((m) => m.type)).toEqual(["voice_downloads", "voice_download_start", "voice_download_cancel"]);
+    expect(f.sent()[1].data).toMatchObject({ id: "whisper-base.en" });
+  });
 });

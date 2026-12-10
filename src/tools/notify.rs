@@ -38,6 +38,14 @@ impl Tool for MessageUser {
         "message_user"
     }
 
+    fn is_luma_scoped(&self) -> bool {
+        true
+    }
+
+    fn is_builtin(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
         "Send the user a short message in your main chat right now, with a notification. Use it only for something they should know before this run ends, or when your reply won't reach them (delegated or side work). Your final answer is already delivered, so never repeat it here. At most 3 per run. Input JSON: {\"message\":\"...\"}."
     }

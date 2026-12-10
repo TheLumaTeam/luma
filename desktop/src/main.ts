@@ -173,6 +173,38 @@ function notificationPreferencesPath() {
   return path.join(app.getPath("userData"), "notifications.json");
 }
 
+function lumaCacheDirectory(): string {
+  if (process.env.LUMA_CACHE_DIR?.trim()) return path.resolve(process.env.LUMA_CACHE_DIR);
+  const home = app.getPath("home");
+  const base = process.platform === "darwin"
+    ? path.join(home, "Library", "Caches")
+    : process.platform === "win32"
+      ? (process.env.LOCALAPPDATA && path.isAbsolute(process.env.LOCALAPPDATA) ? process.env.LOCALAPPDATA : path.join(home, "AppData", "Local"))
+      : (process.env.XDG_CACHE_HOME && path.isAbsolute(process.env.XDG_CACHE_HOME) ? process.env.XDG_CACHE_HOME : path.join(home, ".cache"));
+  return path.join(base, "luma");
+}
+
+function resolveCachePath(relativePath: string): string {
+  if (typeof relativePath !== "string" || !relativePath.trim() || path.isAbsolute(relativePath)) {
+    throw new Error("Invalid Luma cache path.");
+  }
+  const root = path.resolve(lumaCacheDirectory());
+  const resolved = path.resolve(root, relativePath);
+  if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) {
+    throw new Error("Cache paths cannot escape the Luma cache directory.");
+  }
+  return resolved;
+}
+
+async function assertInsideCache(filePath: string): Promise<string> {
+  const root = await fs.realpath(lumaCacheDirectory());
+  const realPath = await fs.realpath(filePath);
+  if (realPath !== root && !realPath.startsWith(`${root}${path.sep}`)) {
+    throw new Error("Cache symlinks cannot access files outside the Luma cache directory.");
+  }
+  return realPath;
+}
+
 /** Ask the core to push runtime events, which drive notifications. */
 function subscribeToRuntimeEvents() {
   void requestLuma("runtime_subscribed", (request_id) => ({ type: "runtime_subscribe", data: { request_id } }))
@@ -460,7 +492,7 @@ function startLuma() {
   try {
     child = spawn(binary, ["desktop-server"], {
       cwd: workspaceRoot,
-      env: { ...process.env, LUMA_TITLEBAR_STATUS_FILE: titlebarStatusPath() },
+      env: { ...process.env, LUMA_CACHE_DIR: lumaCacheDirectory(), LUMA_TITLEBAR_STATUS_FILE: titlebarStatusPath() },
       stdio: ["pipe", "pipe", "pipe"],
     });
   } catch (error) {
@@ -954,6 +986,8 @@ app.whenReady().then(async () => {
   }
   defaultWorkspaceRoot = workspaceRoot;
   await fs.mkdir(app.getPath("userData"), { recursive: true });
+  process.env.LUMA_CACHE_DIR = lumaCacheDirectory();
+  await fs.mkdir(process.env.LUMA_CACHE_DIR, { recursive: true });
   await loadCoreBinarySettings();
   await loadLoginShellPath();
   startTitlebarStatusBridge();
@@ -1118,6 +1152,19 @@ app.whenReady().then(async () => {
     return { path: workspaceRoot, canceled: false };
   });
   handleIpc("luma:list-workspace-files", async () => readWorkspaceTree(workspaceRoot));
+  handleIpc("luma:get-cache-directory", () => lumaCacheDirectory());
+  handleIpc("luma:list-cache-files", async () => {
+    await fs.mkdir(lumaCacheDirectory(), { recursive: true });
+    return readWorkspaceTree(lumaCacheDirectory());
+  });
+  handleIpc("luma:read-cache-file", async (_event, relativePath: string) => {
+    const target = await assertInsideCache(resolveCachePath(relativePath));
+    const stat = await fs.stat(target);
+    if (!stat.isFile() || stat.size > 2 * 1024 * 1024) throw new Error("Only cache files up to 2 MiB can be previewed.");
+    const contents = await fs.readFile(target);
+    if (contents.includes(0)) throw new Error("Binary cache files cannot be previewed.");
+    return contents.toString("utf8");
+  });
   handleIpc("luma:open-workspace-terminal", async () => {
     await openWorkspaceTerminal();
     return { ok: true };
@@ -1207,7 +1254,7 @@ app.whenReady().then(async () => {
       system_prompt: "", specialization: null, mascot: "auto", use_global_context: true, provider: null, model: null, endpoint: null, workspace: workspaceRoot,
       skills: [],
       allowed_workspaces: [workspaceRoot], enabled_tools: [],
-      permissions: { allowed_tools: ["read_file", "list_directory", "search_files", "find_files", "git_status", "git_diff", "git_changes", "find_symbols", "find_references", "git_log", "git_show", "git_blame", "git_branches", "file_metadata", "find_todos", "count_lines", "inspect_project", "list_skills", "load_skill"], denied_tools: [], auto_approve_read_only: true, require_approval_for_mutations: true, allow_network: false },
+      permissions: { allowed_tools: ["read_file", "list_directory", "search_files", "find_files", "git_status", "git_diff", "git_changes", "find_symbols", "find_references", "git_log", "git_show", "git_blame", "git_branches", "file_metadata", "find_todos", "count_lines", "inspect_project", "list_skills", "load_skill", "cache_list", "cache_read", "cache_write", "cache_delete", "cache_create_directory", "list_pages", "read_page", "save_page", "delete_page"], denied_tools: [], auto_approve_read_only: true, require_approval_for_mutations: true, allow_network: false },
       max_concurrent_tasks: 1, recover_interrupted_tasks: false,
     };
     const response = await requestLuma("agent_saved", (request_id) => ({ type: "agent_create", data: {
@@ -1372,14 +1419,31 @@ app.whenReady().then(async () => {
   });
 
   handleIpc("luma:get-skills", async () => {
-    const root = path.join(app.getPath("appData"), "luma", "skills");
-    await fs.mkdir(root, { recursive: true });
-    const entries = await fs.readdir(root, { withFileTypes: true });
-    return Promise.all(entries.filter((entry) => entry.isDirectory()).map(async (entry) => {
-      const skillPath = path.join(root, entry.name, "SKILL.md");
-      try { return { name: entry.name, content: await fs.readFile(skillPath, "utf8") }; }
-      catch { return { name: entry.name, content: "" }; }
-    }));
+    const personalRoot = path.join(app.getPath("appData"), "luma", "skills");
+    const bundledRoot = app.isPackaged
+      ? path.join(process.resourcesPath, "skills")
+      : path.resolve(__dirname, "../../../skills");
+    await fs.mkdir(personalRoot, { recursive: true });
+    const loadDirectory = async (root: string, source: "personal" | "built-in") => {
+      let entries;
+      try { entries = await fs.readdir(root, { withFileTypes: true }); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+        throw error;
+      }
+      return Promise.all(entries.filter((entry) => entry.isDirectory()).map(async (entry) => {
+        const skillPath = path.join(root, entry.name, "SKILL.md");
+        try { return { name: entry.name, content: await fs.readFile(skillPath, "utf8"), source }; }
+        catch { return null; }
+      }));
+    };
+    const [personal, builtIn] = await Promise.all([
+      loadDirectory(personalRoot, "personal"),
+      loadDirectory(bundledRoot, "built-in"),
+    ]);
+    const skills = new Map<string, { name: string; content: string; source: "personal" | "built-in" }>();
+    for (const skill of [...builtIn, ...personal]) if (skill) skills.set(skill.name, skill);
+    return [...skills.values()].sort((a, b) => a.name.localeCompare(b.name));
   });
 
   handleIpc("luma:create-skill", async (_event, name: string, description: string, instructions: string) => {

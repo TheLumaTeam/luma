@@ -43,6 +43,10 @@ const BUILT_IN_SKILLS: &[(&str, &str)] = &[
             "/skills/pages/SKILL.md"
         )),
     ),
+    (
+        "luma",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/skills/luma/SKILL.md")),
+    ),
 ];
 
 #[derive(Debug, Deserialize)]
@@ -64,6 +68,14 @@ struct ProposeSkillInput {
 impl Tool for ListSkills {
     fn name(&self) -> &str {
         "list_skills"
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
+    }
+
+    fn is_builtin(&self) -> bool {
+        true
     }
 
     fn description(&self) -> &str {
@@ -94,6 +106,14 @@ impl Tool for ListSkills {
 impl Tool for LoadSkill {
     fn name(&self) -> &str {
         "load_skill"
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
+    }
+
+    fn is_builtin(&self) -> bool {
+        true
     }
 
     fn description(&self) -> &str {
@@ -474,7 +494,7 @@ mod tests {
         );
 
         let skills = discover_skills(workspace.path(), &[user.path().to_path_buf()]);
-        assert_eq!(skills.len(), 4);
+        assert_eq!(skills.len(), 5);
         let review = skills.iter().find(|skill| skill.name == "review").unwrap();
         assert!(
             review
@@ -524,14 +544,135 @@ mod tests {
         let skill_path = skill_dir.join("SKILL.md");
         fs::write(&skill_path, &content).unwrap();
         assert_eq!(fs::metadata(&skill_path).unwrap().len(), MAX_SKILL_BYTES);
-        assert_eq!(discover_skills(workspace.path(), &[]).len(), 3);
+        assert_eq!(discover_skills(workspace.path(), &[]).len(), 4);
 
         fs::write(&skill_path, format!("{content}x")).unwrap();
         assert_eq!(
             fs::metadata(&skill_path).unwrap().len(),
             MAX_SKILL_BYTES + 1
         );
-        assert_eq!(discover_skills(workspace.path(), &[]).len(), 2);
+        assert_eq!(discover_skills(workspace.path(), &[]).len(), 3);
+    }
+
+    #[test]
+    fn bundled_luma_skill_is_available_and_loadable() {
+        let workspace = tempfile::tempdir().unwrap();
+        let discovered = discover_skills(workspace.path(), &[]);
+        let skill = discovered
+            .iter()
+            .find(|skill| skill.name == "luma")
+            .expect("bundled luma skill should be discovered");
+        assert!(!skill.on_disk || skill.path.exists());
+        let loaded = load_agent_skill(workspace.path(), "luma").unwrap();
+        assert!(loaded.contains("# Skill: luma"));
+        assert!(loaded.contains("Operating Luma"));
+        assert!(loaded.contains("references/development/codebase.md"));
+        assert!(loaded.contains("references/operations/teammates.md"));
+    }
+
+    #[test]
+    fn user_luma_skill_overrides_the_bundled_luma_skill() {
+        // Match the existing collision policy (workspace > user > built-in):
+        // a user-defined skill named `luma` must take precedence over the
+        // embedded first-party `luma` skill, and must not be lost or merged.
+        let workspace = tempfile::tempdir().unwrap();
+        fs::create_dir_all(workspace.path().join(".agents/skills/luma")).unwrap();
+        fs::write(
+            workspace.path().join(".agents/skills/luma/SKILL.md"),
+            "---\nname: luma\ndescription: A custom project luma skill\n---\n\nUser-driven luma instructions.",
+        )
+        .unwrap();
+
+        let skills = discover_skills(workspace.path(), &[]);
+        let matches: Vec<_> = skills.iter().filter(|s| s.name == "luma").collect();
+        assert_eq!(
+            matches.len(),
+            1,
+            "a user skill must not duplicate the built-in"
+        );
+        let loaded = load_agent_skill(workspace.path(), "luma").unwrap();
+        assert!(loaded.contains("# Skill: luma"));
+        assert!(loaded.contains("Description: A custom project luma skill"));
+        assert!(loaded.contains("User-driven luma instructions."));
+        assert!(
+            !loaded.contains("# Luma first-party skill"),
+            "the user skill should replace, not merge with, the built-in"
+        );
+    }
+
+    #[test]
+    fn bundled_luma_skill_uses_embedded_content_if_its_file_disappears() {
+        let workspace = tempfile::tempdir().unwrap();
+        let skills_root = workspace.path().join(".agents/skills");
+        write_skill(
+            &skills_root,
+            "luma",
+            "luma",
+            "Workspace override",
+            "Workspace-specific luma instructions.",
+        );
+
+        let discovered = discover_skills(workspace.path(), &[]);
+        let skill = discovered.iter().find(|s| s.name == "luma").unwrap();
+        assert!(skill.embedded_content.is_some());
+        assert!(
+            skill_content(skill)
+                .unwrap()
+                .contains("Workspace-specific luma instructions.")
+        );
+
+        fs::remove_file(&skill.path).unwrap();
+        let recovered = skill_content(skill).unwrap();
+        assert!(
+            recovered.contains("# Luma first-party skill"),
+            "when the on-disk copy vanishes, the embedded copy should take over"
+        );
+    }
+
+    #[test]
+    fn luma_skill_reference_files_exist_relative_to_skill_directory() {
+        // The SKILL.md points the agent at reference documents by relative path.
+        // Those documents must exist next to the source SKILL.md so an agent
+        // can actually read them while developing Luma.
+        let skill_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("skills/luma");
+        let sk_md = fs::read_to_string(skill_dir.join("SKILL.md")).unwrap();
+        let (_, body) = split_frontmatter(&sk_md).unwrap();
+        let referenced: Vec<&str> = body
+            .lines()
+            .filter_map(|line| {
+                line.find("`references/")
+                    .map(|idx| &line[idx + "`references/".len()..])
+            })
+            .filter_map(|rest| rest.split('`').next())
+            .filter(|rel| {
+                // Only treat as a real pointer a bounded, path-like value with no
+                // whitespace or punctuation. This excludes prose such as
+                // "in `references/`; read the relevant one..." which mentions the
+                // directory without naming a document.
+                !rel.is_empty()
+                    && rel.len() <= 256
+                    && rel
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'/' || b == b'.')
+            })
+            .collect();
+        assert!(
+            !referenced.is_empty(),
+            "SKILL.md should reference at least one doc"
+        );
+        for rel in referenced {
+            // A reference is valid if it resolves to a file or a directory
+            // inside the skill. This covers both file pointers
+            // (development/testing.md) and directory pointers
+            // (development/).
+            let full = skill_dir.join(format!("references/{rel}"));
+            assert!(
+                full.exists(),
+                "SKILL.md references {} but {} does not exist",
+                rel,
+                full.display()
+            );
+        }
     }
 
     #[test]

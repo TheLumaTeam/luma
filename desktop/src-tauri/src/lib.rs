@@ -2,6 +2,7 @@ pub mod allowlist;
 pub mod core;
 pub mod migrate;
 pub mod native;
+pub mod notifier;
 pub mod paths;
 pub mod terminal;
 pub mod window;
@@ -377,6 +378,9 @@ pub fn run() {
             terminal_commands::open_workspace_terminal,
             native::commands::get_notification_preferences,
             native::commands::set_notification_preferences,
+            native::commands::get_cache_directory,
+            native::commands::list_cache_files,
+            native::commands::read_cache_file,
             native::commands::get_install_user_name,
             native::commands::get_core_binary,
             native::commands::choose_core_binary,
@@ -444,6 +448,7 @@ pub fn run() {
             core.start();
             start_titlebar_status_bridge(app.handle().clone());
             create_main_window(app.handle())?;
+            notifier::start(app.handle().clone());
             Ok(())
         })
         .build(tauri::generate_context!())

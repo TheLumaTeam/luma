@@ -43,3 +43,26 @@ export function inQuietHours(preferences: NotificationPreferences, now: Date) {
 export function shouldNotify(preferences: NotificationPreferences, agentId: string, now: Date) {
   return preferences.enabled && !preferences.mutedAgents.includes(agentId) && !inQuietHours(preferences, now);
 }
+
+/**
+ * The Core settings to save so older desktop-only preferences carry over, or
+ * null when there is nothing to move: Core settings were already saved, or
+ * the old preferences are the defaults.
+ */
+export function migrateNotificationPreferences(
+  legacy: unknown,
+  current: import("../../shared/protocol").NotificationSettings,
+): import("../../shared/protocol").NotificationSettings | null {
+  if (current.customized) return null;
+  const old = parseNotificationPreferences(legacy);
+  const unchanged = JSON.stringify(old) === JSON.stringify(defaultNotificationPreferences);
+  if (unchanged) return null;
+  return {
+    ...current,
+    enabled: old.enabled,
+    quiet_hours_enabled: old.quietHoursEnabled,
+    quiet_start: old.quietStart,
+    quiet_end: old.quietEnd,
+    muted_agents: old.mutedAgents,
+  };
+}

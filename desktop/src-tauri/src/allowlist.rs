@@ -3,12 +3,16 @@
 use std::time::Duration;
 
 /// Messages that expect no reply.
-pub const SEND_ONLY: [&str; 5] = [
+pub const SEND_ONLY: [&str; 8] = [
     "get_session",
     "prompt",
     "confirm",
     "answer_question",
     "cancel",
+    // Live voice controls act immediately and Core does not reply to them.
+    "voice_session_mute",
+    "voice_session_interrupt",
+    "voice_download_cancel",
 ];
 
 /// The reply type for a request, and how long to wait for it.
@@ -66,16 +70,40 @@ pub fn reply_for(message_type: &str) -> Option<(&'static str, Duration)> {
         "get_setup_config" => "setup_config",
         "save_setup_config" => "setup_saved",
         "set_model" | "set_session_model" => "model_changed",
+        "notifications_list" => "notifications",
+        "notifications_mark_read" => "notifications_marked",
+        "notification_settings_get" | "notification_settings_save" => "notification_settings",
+        "gateway_autostart" => "gateway_autostart",
+        "event_sources_list" => "event_sources",
+        "event_source_create" | "event_source_set_enabled" => "event_source_saved",
+        "event_source_delete" => "event_source_deleted",
+        "proposals_list" => "proposals",
+        "proposal_resolve" => "proposal_resolved",
+        "voice_config" | "voice_save_config" => "voice_config",
+        "voice_devices" => "voice_devices",
+        "voice_catalog" => "voice_catalog",
+        "voice_downloads" => "voice_downloads",
+        "voice_download_start" => "voice_download_started",
+        "voice_transcribe" => "voice_transcription",
+        "voice_synthesize" => "voice_synthesized",
+        "voice_session_start" => "voice_session_started",
+        "voice_session_stop" => "voice_session_stopped",
         _ => return None,
     };
     let seconds = match message_type {
         // Opening and closing a real window takes longer than an ordinary request.
         "browser_take_control" => 60,
         "browser_release" | "browser_clear" => 30,
+        // Loading or unloading the launch agent goes through launchctl.
+        "gateway_autostart" => 20,
         // Core allows the download 15 seconds before using its saved copy.
         "mcp_catalog" => 25,
         // Provider calls can be slow, especially for cold local models.
         "get_models" | "set_model" | "set_session_model" => 60,
+        // Speech inference on a long recording or text runs on CPU.
+        "voice_transcribe" | "voice_synthesize" => 120,
+        // Starting a session loads the speech models.
+        "voice_session_start" => 30,
         _ => 10,
     };
     Some((reply, Duration::from_secs(seconds)))

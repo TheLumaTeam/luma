@@ -23,8 +23,26 @@ replacing=false
 gateway_was_running=false
 TMP_DIR=""
 
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+  C_ACCENT=$'\033[38;2;157;178;248m'
+  C_MUTED=$'\033[38;2;138;138;144m'
+  C_SUCCESS=$'\033[38;2;111;207;142m'
+  C_RESET=$'\033[0m'
+else
+  C_ACCENT="" C_MUTED="" C_SUCCESS="" C_RESET=""
+fi
+
 fail() { printf 'Luma installer: %s\n' "$*" >&2; exit 1; }
-log() { printf '\n==> %s\n' "$*"; }
+log() { printf '\n%s✦%s  %s\n' "$C_ACCENT" "$C_RESET" "$*"; }
+
+print_banner() {
+  printf '\n%s  _                           %s\n' "$C_ACCENT" "$C_RESET"
+  printf '%s | |   _   _ _ __ ___   __ _ %s\n' "$C_ACCENT" "$C_RESET"
+  printf '%s | |  | | | | | | | / _` |%s\n' "$C_ACCENT" "$C_RESET"
+  printf '%s | |__| |_| | | | | | | (_| |%s\n' "$C_ACCENT" "$C_RESET"
+  printf '%s |_____|\\__,_|_| |_| |_|\\__,_|%s\n' "$C_ACCENT" "$C_RESET"
+  printf '%s  Installer · %s · %s%s\n\n' "$C_MUTED" "$(uname -s)" "$TARGET" "$C_RESET"
+}
 download() { curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 "$1" --output "$2"; }
 
 verify_sha256() {
@@ -341,6 +359,39 @@ sign_macos_executables() { # whether the release kept the app's links
   codesign --verify --deep --strict "$MAC_APP"
 }
 
+# Starting the gateway at login is opt-in. LUMA_GATEWAY_AUTOSTART=yes|no
+# answers without asking; otherwise the installer asks on the terminal and
+# treats no answer as no. A core without the command is skipped.
+offer_gateway_autostart() {
+  local core="$1" state answer=""
+  [[ "$(uname -s)" == "Darwin" ]] || return 0
+  state="$("$core" gateway autostart status 2>/dev/null || true)"
+  case "$state" in on|off) ;; *) return 0 ;; esac
+  case "${LUMA_GATEWAY_AUTOSTART:-}" in
+    yes) answer=y ;;
+    no) answer=n ;;
+    *)
+      if [[ "$state" == on ]]; then
+        answer=y
+      elif { : < "$TTY"; } 2>/dev/null; then
+        printf '\nKeep Luma running in the background and start it at login?\n'
+        printf 'Schedules, triggers and notifications then work while Luma is closed. [y/N] '
+        IFS= read -r answer < "$TTY" || answer=""
+      fi ;;
+  esac
+  case "$answer" in
+    y|Y|yes|YES|Yes)
+      if "$core" gateway autostart on >/dev/null 2>&1; then
+        printf 'Luma starts in the background at login. Turn it off with: luma-core gateway autostart off\n'
+      else
+        printf 'Could not set up background start; enable it later with: luma-core gateway autostart on\n'
+      fi ;;
+    *)
+      if [[ "$state" == on ]]; then "$core" gateway autostart off >/dev/null 2>&1 || true; fi
+      printf 'Background start is off. Enable it later with: luma-core gateway autostart on\n' ;;
+  esac
+}
+
 run_setup() {
   local core="$1"
   if [[ "${LUMA_SKIP_SETUP:-}" != 1 ]] && { : < "$TTY"; } 2>/dev/null; then
@@ -415,6 +466,7 @@ command -v curl >/dev/null 2>&1 || fail 'curl is required.'
 command -v tar >/dev/null 2>&1 || fail 'tar is required.'
 command -v awk >/dev/null 2>&1 || fail 'awk is required.'
 resolve_target
+print_banner
 require_desktop_closed
 recover_interrupted_install
 if [[ "$(uname -s)" == "Darwin" && -e "$MAC_APP" ]] && ! is_luma_app "$MAC_APP"; then
@@ -608,17 +660,23 @@ commit_replacement
 
 config_dir="$(config_directory)"
 mkdir -p "$config_dir/skills"
-if [[ -d "${TMP_DIR}/luma/skills/ask-question" && ! -e "$config_dir/skills/ask-question" ]]; then
-  cp -R "${TMP_DIR}/luma/skills/ask-question" "$config_dir/skills/ask-question"
-fi
+for bundled_skill in "${TMP_DIR}/luma/skills/"*/; do
+  [[ -d "$bundled_skill" ]] || continue
+  skill_name="${bundled_skill%/}"
+  skill_name="${skill_name##*/}"
+  if [[ ! -e "$config_dir/skills/$skill_name" ]]; then
+    cp -R "$bundled_skill" "$config_dir/skills/$skill_name"
+  fi
+done
 install_path_hint
 if [[ "$supports_setup" == true ]]; then
   "$LUMA_HOME/bin/luma-core" install-record "$LUMA_HOME" "$PLAYWRIGHT_BROWSERS_PATH" \
     || printf 'Could not record the installation; Luma Desktop will use the default location.\n'
 fi
+offer_gateway_autostart "$LUMA_HOME/bin/luma-core"
 
-log "Luma ${VERSION} installed"
-printf 'Commands: luma, luma teammates, luma dashboard, luma-desktop\n'
-printf 'Runtime: Bun %s, Node.js %s, Playwright %s + Chromium, ripgrep %s, Git\n' "$BUN_VERSION" "$NODE_VERSION" "$PLAYWRIGHT_VERSION" "$RIPGREP_VERSION"
-printf 'Luma is installed as an application. Open it from Spotlight, Launchpad, or your application launcher.\n'
-printf 'For the terminal client, open a new terminal and run: luma\n'
+printf '\n%s✓%s  Luma %s is ready.\n\n' "$C_SUCCESS" "$C_RESET" "$VERSION"
+printf '  %sDesktop%s   Open Luma from Spotlight, Launchpad, or your application launcher.\n' "$C_ACCENT" "$C_RESET"
+printf '  %sTerminal%s  Open a new terminal and run: %sluma%s\n' "$C_ACCENT" "$C_RESET" "$C_SUCCESS" "$C_RESET"
+printf '  %sCommands%s  luma · luma teammates · luma dashboard · luma-desktop\n' "$C_MUTED" "$C_RESET"
+printf '  %sRuntime%s   Bun %s · Node.js %s · Playwright %s + Chromium · ripgrep %s · Git\n\n' "$C_MUTED" "$C_RESET" "$BUN_VERSION" "$NODE_VERSION" "$PLAYWRIGHT_VERSION" "$RIPGREP_VERSION"

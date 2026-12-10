@@ -19,6 +19,23 @@ pub struct Config {
     /// What each model costs. Models without an entry have unknown cost.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pricing: Vec<crate::pricing::ModelPrice>,
+
+    /// Local speech pretenses: STT/TTS providers, models, voices, devices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<crate::voice::config::VoiceConfig>,
+}
+
+impl Config {
+    /// The current voice settings merged over defaults, so clients and the
+    /// voice subsystem always see a fully-populated structure.
+    pub fn load_voice(&self) -> crate::voice::config::VoiceConfig {
+        self.voice.clone().unwrap_or_default()
+    }
+
+    /// Replace the stored voice settings.
+    pub fn set_voice(&mut self, voice: &crate::voice::config::VoiceConfig) {
+        self.voice = Some(voice.clone());
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

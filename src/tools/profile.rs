@@ -33,6 +33,10 @@ impl Tool for SetMyRole {
         "set_my_role"
     }
 
+    fn is_builtin(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
         "Record your job in one short line once the user has told you what it is, or when they change it. The user and your teammates see it. Input JSON: {\"role\":\"Plans my travel and watches fares\"}."
     }

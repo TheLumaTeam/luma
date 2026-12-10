@@ -96,8 +96,11 @@ describe("native bridge: terminals", () => {
 });
 
 describe("native bridge: desktop integrations", () => {
-  test("settings, skills, core, gateway and window methods map to native commands", async () => {
+  test("cache, settings, skills, core, gateway and window methods map to native commands", async () => {
     const f = fake();
+    await f.luma.getCacheDirectory();
+    await f.luma.listCacheFiles();
+    await f.luma.readCacheFile("pages/index.html");
     await f.luma.getNotificationPreferences();
     await f.luma.getInstallUserName();
     await f.luma.getCoreBinary();
@@ -118,14 +121,16 @@ describe("native bridge: desktop integrations", () => {
     await f.luma.quit();
 
     expect(f.calls.map(({ command }) => command)).toEqual([
+      "get_cache_directory", "list_cache_files", "read_cache_file",
       "get_notification_preferences", "get_install_user_name", "get_core_binary", "choose_core_binary",
       "set_core_binary", "get_gateway_info", "gateway_command", "get_gateway_logs", "open_gateway_log",
       "get_skills", "create_skill", "save_skill", "delete_skill", "open_extension_folder",
       "choose_plugin_package", "toggle_fullscreen", "set_titlebar_theme", "quit",
     ]);
-    expect(f.calls[4]?.args).toEqual({ settings: { mode: "custom", customPath: "/opt/luma-core" } });
-    expect(f.calls[6]?.args).toEqual({ command: "status" });
-    expect(f.calls[10]?.args).toEqual({ name: "pages", description: "Design pages", instructions: "Build pages" });
+    expect(f.calls[7]?.args).toEqual({ settings: { mode: "custom", customPath: "/opt/luma-core" } });
+    expect(f.calls[2]?.args).toEqual({ path: "pages/index.html" });
+    expect(f.calls[9]?.args).toEqual({ command: "status" });
+    expect(f.calls[13]?.args).toEqual({ name: "pages", description: "Design pages", instructions: "Build pages" });
   });
 
   test("notification preferences are persisted through the native host", async () => {

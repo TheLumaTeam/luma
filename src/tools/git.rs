@@ -42,6 +42,10 @@ impl Tool for GitStatus {
         "git_status"
     }
 
+    fn is_read_only(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
         "Inspect repository state without changing files. Input is JSON: {\"path\":\"optional repository directory\"}, or a plain directory path. Reports branch, upstream, and changed files."
     }
@@ -60,6 +64,10 @@ impl Tool for GitStatus {
 impl Tool for GitDiff {
     fn name(&self) -> &str {
         "git_diff"
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
     }
 
     fn description(&self) -> &str {
@@ -155,6 +163,19 @@ impl Tool for GitChanges {
     fn execute(&self, input: &str) -> Result<String> {
         let args = parse_status_input(input)?;
         let repository = args.path.as_deref().unwrap_or(".");
+        let repository_check = git(repository)
+            .args(["rev-parse", "--is-inside-work-tree"])
+            .output()
+            .context("failed to inspect Git repository; is Git installed?")?;
+        if !repository_check.status.success()
+            || String::from_utf8_lossy(&repository_check.stdout).trim() != "true"
+        {
+            return Ok(serde_json::to_string_pretty(&serde_json::json!({
+                "isRepository": false,
+                "branch": "",
+                "files": [],
+            }))?);
+        }
         let branch = git(repository)
             .args(["branch", "--show-current"])
             .output()
@@ -232,6 +253,7 @@ impl Tool for GitChanges {
             })
             .collect::<Vec<_>>();
         Ok(serde_json::to_string_pretty(&serde_json::json!({
+            "isRepository": true,
             "branch": if branch.is_empty() { "HEAD" } else { &branch },
             "files": files,
         }))?)
@@ -508,6 +530,24 @@ mod tests {
     fn status_rejects_non_repository() {
         let dir = tempfile::tempdir().unwrap();
         assert!(GitStatus.execute(dir.path().to_str().unwrap()).is_err());
+    }
+
+    #[test]
+    fn changes_reports_non_repository_as_an_empty_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = GitChanges.execute(dir.path().to_str().unwrap()).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(value["isRepository"], false);
+        assert_eq!(value["branch"], "");
+        assert_eq!(value["files"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn changes_marks_a_repository_as_available() {
+        let dir = repository();
+        let output = GitChanges.execute(dir.path().to_str().unwrap()).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(value["isRepository"], true);
     }
 
     #[test]

@@ -2038,3 +2038,30 @@ html[data-theme="luma"] .luma-command-file-results > div > button > small { colo
 .luma-approval-args summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--luma-text-secondary); font-size: 11.5px; cursor: pointer; }
 .luma-approval-args summary span { color: var(--luma-text-muted); }
 .luma-approval-args .luma-tool-detail { margin-left: 0; }
+
+/* Notification inbox: Core's persistent history, above runtime activity. */
+.luma-runtime-notice-panel > .luma-runtime-notice-subheader { display: flex; min-height: 34px; align-items: center; justify-content: space-between; padding: 0 12px; border-top: 1px solid var(--luma-border); border-bottom: 1px solid var(--luma-border); }
+.luma-runtime-notice-panel > .luma-runtime-notice-subheader strong { font-size: 11.5px; font-weight: 600; color: var(--luma-text-secondary); }
+.luma-inbox li { padding: 0; }
+.luma-inbox-item { display: flex; width: 100%; flex-direction: column; gap: 3px; padding: 9px 12px 9px 14px; text-align: left; color: var(--luma-text) !important; position: relative; }
+.luma-inbox-item:hover { background: var(--luma-surface-hover); }
+.luma-inbox li[data-unread] .luma-inbox-item::before { content: ""; position: absolute; left: 5px; top: 15px; width: 4px; height: 4px; border-radius: 50%; background: var(--luma-accent); }
+.luma-inbox li:not([data-unread]) .luma-inbox-item { color: var(--luma-text-secondary) !important; }
+.luma-inbox-body { font-size: 12px; line-height: 1.4; color: var(--luma-text-secondary); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.luma-inbox-note { font-size: 11px; color: var(--luma-text-muted); }
+
+/* Outside event sources */
+.luma-event-source-folder { display: flex; gap: 8px; }
+.luma-event-source-folder > input { flex: 1; min-width: 0; }
+.luma-event-source-secret { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 10px; padding: 12px; border: 1px solid var(--luma-border-strong); border-radius: 8px; font-size: 12px; }
+.luma-event-source-secret code, .luma-event-source-secret pre { margin: 0; padding: 8px; border-radius: 6px; background: var(--luma-surface-hover); font-size: 11.5px; overflow-x: auto; user-select: all; }
+.luma-event-source-secret > div { display: flex; gap: 8px; justify-content: flex-end; }
+.luma-settings-record-list .luma-event-source-error { color: var(--luma-danger); }
+
+/* Suggestions: actions a Teammate proposes, shown with exactly what will run. */
+.luma-suggestion { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px !important; border-bottom: 1px solid var(--luma-border); }
+.luma-suggestion details { font-size: 11.5px; color: var(--luma-text-secondary); }
+.luma-suggestion details summary { cursor: pointer; color: var(--luma-text-muted); }
+.luma-suggestion details p { margin: 4px 0 0; padding: 6px 8px; border-radius: 6px; background: var(--luma-surface-hover); white-space: pre-wrap; }
+.luma-suggestion-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 2px; }
+.luma-runtime-notice-panel .luma-suggestion-actions .is-primary { color: var(--luma-accent); font-weight: 600; }

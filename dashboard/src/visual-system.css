@@ -1170,3 +1170,10 @@ body { font-size: 13px; line-height: 1.58; letter-spacing: -.006em; }
   .management-sidebar nav button b { display: none; }
   .management-sidebar-bottom { justify-content: center; padding-inline: 0; font-size: 0; }
 }
+
+/* Notification history */
+.management-notification p { margin: 2px 0; font-size: 12px; color: var(--luma-text-secondary); white-space: pre-wrap; }
+.management-notification[data-unread] strong::before { content: ""; display: inline-block; width: 5px; height: 5px; margin: 0 7px 2px 0; border-radius: 50%; background: var(--luma-accent); }
+.management-settings label { display: flex; align-items: center; gap: 6px; }
+
+.management-proposal-reason { margin: 4px 0; font-size: 12px; color: var(--luma-text-secondary); }

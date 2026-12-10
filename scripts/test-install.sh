@@ -24,6 +24,10 @@ cat > "$FIXTURES/luma-core" <<'CORE'
 printf '%s\n' "$*" >> "$LUMA_TEST_CALLS"
 if [ "${1:-}" = setup ]; then exit "${LUMA_TEST_SETUP_STATUS:-0}"; fi
 if [ "$*" = "gateway status" ]; then printf '%s\n' "${LUMA_TEST_GATEWAY:-stopped}"; fi
+if [ "$*" = "gateway autostart status" ]; then
+  [ -n "${LUMA_TEST_AUTOSTART:-}" ] || exit 2
+  printf '%s\n' "$LUMA_TEST_AUTOSTART"
+fi
 CORE
 cat > "$FIXTURES/luma-cli.js" <<'CLI'
 process.stdout.write("Luma installer fixture\n");
@@ -293,6 +297,9 @@ codesign --verify --deep --strict $APP"
 grep -qF '${HOME}/Applications/Luma.app' "$BIN_DIR/luma-desktop" || fail 'luma-desktop does not open the installed app'
 [[ -s "$LUMA_HOME/lib/luma-cli.js" ]]
 [[ -f "$CONFIG_DIR/skills/ask-question/SKILL.md" ]]
+[[ -f "$CONFIG_DIR/skills/pages/SKILL.md" ]]
+[[ -f "$CONFIG_DIR/skills/luma/SKILL.md" ]]
+[[ -f "$CONFIG_DIR/skills/luma/references/operations/teammates.md" ]]
 [[ "$(awk 'index($0, "# >>> Luma PATH >>>") { count++ } END { print count + 0 }' "$TEST_HOME/.zprofile")" == 1 ]]
 version_output="$("$BIN_DIR/luma")"
 [[ "$version_output" == *"1.0.0-beta.2"* ]]
@@ -314,6 +321,24 @@ called "install-record $LUMA_HOME $TEST_HOME/.cache/ms-playwright"
 LUMA_INSTALLER_TTY="$TEST_ROOT/no-terminal" run_install
 not_called '^setup$'
 grep -q 'luma-core" setup' "$TEST_ROOT/install.log" || fail 'did not say how to run setup later'
+
+# Background start at login is asked for, never assumed. A core without the
+# command is skipped; no answer means no; the variable answers for scripts.
+not_called '^gateway autostart (on|off)$'
+LUMA_TEST_AUTOSTART=off run_install
+not_called '^gateway autostart (on|off)$'
+grep -qF 'luma-core gateway autostart on' "$TEST_ROOT/install.log" || fail 'did not say how to enable background start'
+printf 'y\n' > "$TEST_ROOT/answer-yes"
+LUMA_TEST_AUTOSTART=off LUMA_INSTALLER_TTY="$TEST_ROOT/answer-yes" LUMA_SKIP_SETUP=1 run_install
+called 'gateway autostart on'
+grep -qF 'start it at login?' "$TEST_ROOT/install.log" || fail 'did not ask about background start'
+LUMA_TEST_AUTOSTART=off LUMA_GATEWAY_AUTOSTART=yes run_install
+called 'gateway autostart on'
+# Reinstalling keeps an enabled agent pointed at the new core; "no" removes it.
+LUMA_TEST_AUTOSTART=on run_install
+called 'gateway autostart on'
+LUMA_TEST_AUTOSTART=on LUMA_GATEWAY_AUTOSTART=no run_install
+called 'gateway autostart off'
 
 # A failed or cancelled setup does not fail the install.
 LUMA_TEST_SETUP_STATUS=1 run_install

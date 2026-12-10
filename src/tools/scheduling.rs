@@ -109,6 +109,10 @@ impl Tool for ScheduleTask {
         "schedule_task"
     }
 
+    fn is_builtin(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
         "Schedule work for yourself when the user asks for a reminder or something recurring. The prompt is what you'll receive when it runs, so make it self-contained. Times are the user's local time. Give exactly one of: at (times of day, with optional days such as [\"weekdays\"] or [\"mon\",\"thu\"]), every_minutes (at least 15), or once_at (\"2026-06-01T08:00\"). Examples: {\"title\":\"Morning brief\",\"prompt\":\"Give me today's priorities.\",\"at\":[\"08:00\"],\"days\":[\"weekdays\"]} or {\"title\":\"Call reminder\",\"prompt\":\"Remind me to call Sam.\",\"once_at\":\"2026-06-01T15:00\"}."
     }
@@ -174,6 +178,10 @@ impl Tool for ListScheduledTasks {
         "list_scheduled_tasks"
     }
 
+    fn is_builtin(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
         "List your own scheduled tasks and reminders with their IDs. Input JSON: {}."
     }
@@ -205,6 +213,10 @@ struct CancelInput {
 impl Tool for CancelScheduledTask {
     fn name(&self) -> &str {
         "cancel_scheduled_task"
+    }
+
+    fn is_builtin(&self) -> bool {
+        true
     }
 
     fn description(&self) -> &str {

@@ -329,13 +329,64 @@ export type EventTriggerRecord = {
   agent_id: string;
   title: string;
   prompt: string;
-  event_type: "task.completed" | "task.failed" | "approval.requested" | "memory.created";
+  event_type: EventTriggerType;
   cooldown_seconds: number;
   enabled: boolean;
   last_triggered_at: number | null;
   created_after_sequence: number;
   created_at: number;
+  /** The outside source whose events start this trigger (files and webhooks). Absent from older cores. */
+  source_id?: string | null;
+  /** For file triggers: gitignore-style globs; only matching changes start a run. */
+  path_filter?: string[];
 };
+
+export const EVENT_TRIGGER_TYPES = ["task.completed", "task.failed", "approval.requested", "memory.created", "workspace.files_changed", "webhook.received"] as const;
+export type EventTriggerType = typeof EVENT_TRIGGER_TYPES[number];
+
+export type EventSourceKind = "workspace" | "webhook";
+
+export type ProposalStatus = "open" | "accepted" | "dismissed" | "expired";
+
+/** An action a Teammate suggests; it runs only if the user accepts it. */
+export interface ProposalRecord {
+  id: string;
+  agent_id: string;
+  origin_task_id: string | null;
+  title: string;
+  /** Why the Teammate suggests it. */
+  reason: string;
+  /** The exact request the Teammate receives if accepted. */
+  action: string;
+  priority: NotificationPriority;
+  status: ProposalStatus;
+  dedup_key: string | null;
+  /** Suggested by a run a file change or webhook started. */
+  from_outside_event: boolean;
+  occurrences: number;
+  /** The task an accepted proposal queued. */
+  result_task_id: string | null;
+  created_at: number;
+  updated_at: number;
+  resolved_at: number | null;
+}
+
+/** Something outside Luma whose events can start a Teammate's triggers. */
+export interface EventSourceRecord {
+  id: string;
+  agent_id: string;
+  kind: EventSourceKind;
+  title: string;
+  /** The watched folder, for workspace sources. */
+  workspace: string | null;
+  enabled: boolean;
+  last_event_at: number | null;
+  /** Why the source isn't working, such as a folder that is too large. */
+  error: string | null;
+  created_at: number;
+  /** Where a webhook source accepts deliveries. */
+  url: string | null;
+}
 
 export type RuntimeEvent = {
   sequence: number;
@@ -357,6 +408,194 @@ export type ApprovalRecord = {
   created_at: number;
   resolved_at: number | null;
 };
+
+export type NotificationPriority = "low" | "normal" | "high" | "urgent";
+
+export interface NotificationRecord {
+  id: string;
+  agent_id: string | null;
+  task_id: string | null;
+  kind: string;
+  priority: NotificationPriority;
+  title: string;
+  body: string;
+  dedup_key: string | null;
+  occurrences: number;
+  created_at: number;
+  updated_at: number;
+  read_at: number | null;
+  delivered_at: number | null;
+  /** "desktop", "system", or "expired". */
+  delivered_by: string | null;
+  /** Why it was held back: "disabled", "muted" or "quiet_hours". */
+  suppressed: string | null;
+}
+
+export interface NotificationSettings {
+  enabled: boolean;
+  quiet_hours_enabled: boolean;
+  /** Local "HH:MM". A start later than the end runs overnight. */
+  quiet_start: string;
+  quiet_end: string;
+  muted_agents: string[];
+  /** Show notifications through macOS when no desktop app is running. */
+  system_fallback: boolean;
+  /** False until saved once; lets clients migrate older preferences. */
+  customized: boolean;
+}
+
+export interface AutostartStatus {
+  supported: boolean;
+  installed: boolean;
+  executable: string | null;
+}
+
+// -- Live Voices (local speech) --
+
+export type VoiceDeviceKind = "input" | "output";
+
+export interface VoiceDeviceInfo {
+  id: string;
+  name: string;
+  is_default: boolean;
+  kind: VoiceDeviceKind;
+}
+
+export interface VoiceModelInfo {
+  id: string;
+  path: string;
+  compatible: boolean;
+}
+
+export interface VoiceVoiceInfo {
+  id: string;
+  name: string;
+  language: string | null;
+  path: string | null;
+  provider: string;
+  has_config: boolean;
+}
+
+export type VoiceDownloadKind = "stt_model" | "tts_voice";
+export type VoiceDownloadState = "downloading" | "done" | "failed" | "cancelled";
+
+export interface VoiceDownloadInfo {
+  id: string;
+  kind: VoiceDownloadKind;
+  title: string;
+  description: string;
+  /** Approximate download size in bytes. */
+  size_bytes: number;
+  installed: boolean;
+}
+
+export interface VoiceConfig {
+  stt_provider: string;
+  stt_model: string | null;
+  stt_model_dir: string | null;
+  recognition_language: string;
+  tts_provider: string;
+  tts_model: string | null;
+  tts_voice_dir: string | null;
+  voice: string | null;
+  synthesis_language: string;
+  speech_speed: number;
+  audio_input: string | null;
+  audio_output: string | null;
+}
+
+export type VoiceRecognitionStatus = "ok" | "no_speech" | "error";
+
+export interface VoiceSegment {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface VoiceTranscription {
+  text: string;
+  language: string | null;
+  status: VoiceRecognitionStatus;
+  segments: VoiceSegment[];
+}
+
+export type VoiceSessionPhase =
+  | "idle"
+  | "listening"
+  | "transcribing"
+  | "thinking"
+  | "speaking"
+  | "error";
+
+export interface VoiceSessionStatus {
+  phase: VoiceSessionPhase;
+  muted: boolean;
+  /** 0..100 genuine audio activity level. */
+  activity: number;
+  message: string | null;
+}
+
+export type VoiceRole = "user" | "assistant";
+
+export interface VoiceTurn {
+  role: VoiceRole;
+  text: string;
+}
+
+function isVoiceDownloadInfo(value: unknown): value is VoiceDownloadInfo {
+  return isRecord(value) && isString(value.id) && (value.kind === "stt_model" || value.kind === "tts_voice")
+    && isString(value.title) && isString(value.description) && typeof value.size_bytes === "number"
+    && typeof value.installed === "boolean";
+}
+
+function isVoiceConfig(value: unknown): value is VoiceConfig {
+  return isRecord(value)
+    && isString(value.stt_provider) && isNullableString(value.stt_model)
+    && isNullableString(value.stt_model_dir) && isString(value.recognition_language)
+    && isString(value.tts_provider) && isNullableString(value.tts_model)
+    && isNullableString(value.tts_voice_dir) && isNullableString(value.voice)
+    && isString(value.synthesis_language) && isNumber(value.speech_speed)
+    && isNullableString(value.audio_input) && isNullableString(value.audio_output);
+}
+
+function isVoiceDeviceInfo(value: unknown): value is VoiceDeviceInfo {
+  return isRecord(value) && isString(value.id) && isString(value.name)
+    && typeof value.is_default === "boolean"
+    && (value.kind === "input" || value.kind === "output");
+}
+
+function isVoiceModelInfo(value: unknown): value is VoiceModelInfo {
+  return isRecord(value) && isString(value.id) && isString(value.path)
+    && typeof value.compatible === "boolean";
+}
+
+function isVoiceVoiceInfo(value: unknown): value is VoiceVoiceInfo {
+  return isRecord(value) && isString(value.id) && isString(value.name)
+    && isNullableString(value.language) && isNullableString(value.path)
+    && isString(value.provider) && typeof value.has_config === "boolean";
+}
+
+function isVoiceSegment(value: unknown): value is VoiceSegment {
+  return isRecord(value) && isNumber(value.start) && isNumber(value.end) && isString(value.text);
+}
+
+function isVoiceTranscription(value: unknown): value is VoiceTranscription {
+  return isRecord(value) && isString(value.text) && isNullableString(value.language)
+    && ["ok", "no_speech", "error"].includes(String(value.status))
+    && Array.isArray(value.segments) && value.segments.every(isVoiceSegment);
+}
+
+function isVoiceSessionStatus(value: unknown): value is VoiceSessionStatus {
+  return isRecord(value)
+    && ["idle", "listening", "transcribing", "thinking", "speaking", "error"].includes(String(value.phase))
+    && typeof value.muted === "boolean" && isNumber(value.activity)
+    && isNullableString(value.message);
+}
+
+function isVoiceTurn(value: unknown): value is VoiceTurn {
+  return isRecord(value)
+    && (value.role === "user" || value.role === "assistant") && isString(value.text);
+}
 
 export type ClientMessage =
   | { type: "prompt"; data: { text: string } }
@@ -450,12 +689,37 @@ export type ClientMessage =
   | { type: "schedule_delete"; data: { request_id: string; id: string } }
   | { type: "schedule_set_enabled"; data: { request_id: string; id: string; enabled: boolean } }
   | { type: "event_triggers_list"; data: { request_id: string; agent_id: string | null } }
-  | { type: "event_trigger_create"; data: { request_id: string; agent_id: string; title: string; prompt: string; event_type: EventTriggerRecord["event_type"]; cooldown_seconds: number } }
+  | { type: "event_trigger_create"; data: { request_id: string; agent_id: string; title: string; prompt: string; event_type: EventTriggerRecord["event_type"]; cooldown_seconds: number; source_id?: string | null; path_filter?: string[] } }
   | { type: "event_trigger_delete"; data: { request_id: string; id: string } }
   | { type: "event_trigger_set_enabled"; data: { request_id: string; id: string; enabled: boolean } }
   | { type: "events_since"; data: { request_id: string; sequence: number; limit: number | null; agent_id?: string | null } }
   | { type: "runtime_capabilities"; data: { request_id: string } }
-  | { type: "usage_summary"; data: { request_id: string; agent_id: string } };
+  | { type: "usage_summary"; data: { request_id: string; agent_id: string } }
+  | { type: "notifications_list"; data: { request_id: string; limit?: number | null; unread_only?: boolean } }
+  | { type: "notifications_mark_read"; data: { request_id: string; ids?: string[] | null } }
+  | { type: "notification_settings_get"; data: { request_id: string } }
+  | { type: "notification_settings_save"; data: { request_id: string; settings: NotificationSettings } }
+  | { type: "gateway_autostart"; data: { request_id: string; enabled?: boolean | null } }
+  | { type: "event_sources_list"; data: { request_id: string; agent_id?: string | null } }
+  | { type: "event_source_create"; data: { request_id: string; agent_id: string; kind: EventSourceKind; title: string; workspace?: string | null } }
+  | { type: "event_source_set_enabled"; data: { request_id: string; id: string; enabled: boolean } }
+  | { type: "event_source_delete"; data: { request_id: string; id: string } }
+  | { type: "proposals_list"; data: { request_id: string; agent_id?: string | null; include_resolved?: boolean } }
+  | { type: "proposal_resolve"; data: { request_id: string; id: string; accept: boolean } }
+  // -- Live Voices (local speech) --
+  | { type: "voice_config"; data: { request_id: string } }
+  | { type: "voice_save_config"; data: { request_id: string; config: VoiceConfig } }
+  | { type: "voice_devices"; data: { request_id: string; kind: VoiceDeviceKind } }
+  | { type: "voice_catalog"; data: { request_id: string } }
+  | { type: "voice_downloads"; data: { request_id: string } }
+  | { type: "voice_download_start"; data: { request_id: string; id: string } }
+  | { type: "voice_download_cancel"; data: { request_id: string; id: string } }
+  | { type: "voice_transcribe"; data: { request_id: string; audio: string; model: string | null; language: string | null } }
+  | { type: "voice_synthesize"; data: { request_id: string; text: string; voice: string | null; output?: string | null } }
+  | { type: "voice_session_start"; data: { request_id: string; config?: VoiceConfig | null; agent?: string | null } }
+  | { type: "voice_session_stop"; data: { request_id: string; session: string } }
+  | { type: "voice_session_mute"; data: { request_id: string; session: string; muted: boolean } }
+  | { type: "voice_session_interrupt"; data: { request_id: string; session: string } };
 
 export type AgentEvent =
   | { type: "Status"; data: { state: "idle" | "thinking" | "doing" | "talking" | "waiting" | "error" } }
@@ -533,7 +797,33 @@ export type ServerEvent =
   | { type: "runtime_events"; data: { request_id: string; events: RuntimeEvent[] } }
   | { type: "runtime_capabilities"; data: { request_id: string; features: string[]; storage_schema: number } }
   | { type: "usage_summary"; data: { request_id: string; agent_id: string; summary: UsageSummary } }
-  | { type: "runtime_notice"; data: { event: RuntimeEvent } };
+  | { type: "runtime_notice"; data: { event: RuntimeEvent } }
+  | { type: "notifications"; data: { request_id: string; notifications: NotificationRecord[]; unread: number } }
+  | { type: "notifications_marked"; data: { request_id: string; changed: number; unread: number } }
+  | { type: "notification_settings"; data: { request_id: string; settings: NotificationSettings } }
+  | { type: "gateway_autostart"; data: { request_id: string; status: AutostartStatus } }
+  | { type: "event_sources"; data: { request_id: string; sources: EventSourceRecord[] } }
+  /** `token` is set only when a webhook source is created, the one time it is shown. */
+  | { type: "event_source_saved"; data: { request_id: string; source: EventSourceRecord; token: string | null } }
+  | { type: "event_source_deleted"; data: { request_id: string; deleted: boolean } }
+  | { type: "proposals"; data: { request_id: string; proposals: ProposalRecord[] } }
+  /** `task` is what an accepted proposal queued. */
+  | { type: "proposal_resolved"; data: { request_id: string; proposal: ProposalRecord; task: TaskRecord | null } }
+  // -- Live Voices (local speech) --
+  | { type: "voice_config"; data: { request_id: string; config: VoiceConfig } }
+  | { type: "voice_devices"; data: { request_id: string; kind: VoiceDeviceKind; devices: VoiceDeviceInfo[] } }
+  | { type: "voice_catalog"; data: { request_id: string; stt_models: VoiceModelInfo[]; tts_voices: VoiceVoiceInfo[] } }
+  | { type: "voice_downloads"; data: { request_id: string; items: VoiceDownloadInfo[] } }
+  | { type: "voice_download_started"; data: { request_id: string; id: string } }
+  | { type: "voice_download_progress"; data: { id: string; received: number; total: number; state: VoiceDownloadState; message: string | null } }
+  | { type: "voice_transcription"; data: { request_id: string; transcription: VoiceTranscription } }
+  | { type: "voice_synthesized"; data: { request_id: string; path: string } }
+  | { type: "voice_session_started"; data: { request_id: string; session: string } }
+  | { type: "voice_session_stopped"; data: { request_id: string; session: string } }
+  /** Pushed while a live session runs: current phase for the activity indicator. */
+  | { type: "voice_session_status"; data: { session: string; status: VoiceSessionStatus } }
+  /** Pushed as a live session recognizes/speaks a turn. */
+  | { type: "voice_turn"; data: { session: string; turn: VoiceTurn } };
 
 export type CommandDescriptor = {
   id: string;
@@ -787,7 +1077,9 @@ function isScheduleRecord(value: unknown): value is ScheduleRecord {
 function isEventTriggerRecord(value: unknown): value is EventTriggerRecord {
   return isRecord(value) && isString(value.id) && isString(value.agent_id)
     && isString(value.title) && isString(value.prompt)
-    && ["task.completed", "task.failed", "approval.requested", "memory.created"].includes(String(value.event_type))
+    && (EVENT_TRIGGER_TYPES as readonly string[]).includes(String(value.event_type))
+    && (value.source_id === undefined || isNullableString(value.source_id))
+    && (value.path_filter === undefined || (Array.isArray(value.path_filter) && value.path_filter.every(isString)))
     && isNumber(value.cooldown_seconds) && typeof value.enabled === "boolean"
     && (value.last_triggered_at === null || isNumber(value.last_triggered_at))
     && isNumber(value.created_after_sequence) && isNumber(value.created_at);
@@ -811,6 +1103,48 @@ function isUsageTotals(value: unknown): value is UsageTotals {
   return isRecord(value)
     && ["calls", "prompt_tokens", "completion_tokens", "total_tokens", "cache_read_tokens", "cache_write_tokens", "cost_usd_micros", "unpriced_calls", "unreported_calls"]
       .every((key) => isNumber(value[key]));
+}
+
+const PRIORITIES = new Set(["low", "normal", "high", "urgent"]);
+const isNullableNumber = (value: unknown): value is number | null => value === null || isNumber(value);
+
+export function isNotificationRecord(value: unknown): value is NotificationRecord {
+  return isRecord(value) && isString(value.id) && isNullableString(value.agent_id) && isNullableString(value.task_id)
+    && isString(value.kind) && isString(value.priority) && PRIORITIES.has(value.priority)
+    && isString(value.title) && isString(value.body) && isNullableString(value.dedup_key)
+    && isNumber(value.occurrences) && isNumber(value.created_at) && isNumber(value.updated_at)
+    && isNullableNumber(value.read_at) && isNullableNumber(value.delivered_at)
+    && isNullableString(value.delivered_by) && isNullableString(value.suppressed);
+}
+
+export function isNotificationSettings(value: unknown): value is NotificationSettings {
+  return isRecord(value) && typeof value.enabled === "boolean" && typeof value.quiet_hours_enabled === "boolean"
+    && isString(value.quiet_start) && isString(value.quiet_end)
+    && Array.isArray(value.muted_agents) && value.muted_agents.every(isString)
+    && typeof value.system_fallback === "boolean" && typeof value.customized === "boolean";
+}
+
+export function isEventSourceRecord(value: unknown): value is EventSourceRecord {
+  return isRecord(value) && isString(value.id) && isString(value.agent_id)
+    && (value.kind === "workspace" || value.kind === "webhook") && isString(value.title)
+    && isNullableString(value.workspace) && typeof value.enabled === "boolean"
+    && (value.last_event_at === null || isNumber(value.last_event_at))
+    && isNullableString(value.error) && isNumber(value.created_at) && isNullableString(value.url);
+}
+
+export function isProposalRecord(value: unknown): value is ProposalRecord {
+  return isRecord(value) && isString(value.id) && isString(value.agent_id) && isNullableString(value.origin_task_id)
+    && isString(value.title) && isString(value.reason) && isString(value.action)
+    && ["low", "normal", "high", "urgent"].includes(String(value.priority))
+    && ["open", "accepted", "dismissed", "expired"].includes(String(value.status))
+    && isNullableString(value.dedup_key) && typeof value.from_outside_event === "boolean"
+    && isNumber(value.occurrences) && isNullableString(value.result_task_id)
+    && isNumber(value.created_at) && isNumber(value.updated_at)
+    && (value.resolved_at === null || isNumber(value.resolved_at));
+}
+
+function isAutostartStatus(value: unknown): value is AutostartStatus {
+  return isRecord(value) && typeof value.supported === "boolean" && typeof value.installed === "boolean" && isNullableString(value.executable);
 }
 
 function isUsageSummary(value: unknown): value is UsageSummary {
@@ -891,6 +1225,27 @@ export function parseServerEvent(line: string): ServerEvent {
     case "usage_summary": valid = isString(data.request_id) && isString(data.agent_id) && isUsageSummary(data.summary); break;
     case "runtime_capabilities": valid = isString(data.request_id) && Array.isArray(data.features) && data.features.every(isString) && isNumber(data.storage_schema); break;
     case "runtime_notice": valid = isRuntimeEvent(data.event); break;
+    case "notifications": valid = isString(data.request_id) && Array.isArray(data.notifications) && data.notifications.every(isNotificationRecord) && isNumber(data.unread); break;
+    case "notifications_marked": valid = isString(data.request_id) && isNumber(data.changed) && isNumber(data.unread); break;
+    case "notification_settings": valid = isString(data.request_id) && isNotificationSettings(data.settings); break;
+    case "gateway_autostart": valid = isString(data.request_id) && isAutostartStatus(data.status); break;
+    case "event_sources": valid = isString(data.request_id) && Array.isArray(data.sources) && data.sources.every(isEventSourceRecord); break;
+    case "event_source_saved": valid = isString(data.request_id) && isEventSourceRecord(data.source) && isNullableString(data.token); break;
+    case "event_source_deleted": valid = isString(data.request_id) && typeof data.deleted === "boolean"; break;
+    case "proposals": valid = isString(data.request_id) && Array.isArray(data.proposals) && data.proposals.every(isProposalRecord); break;
+    case "proposal_resolved": valid = isString(data.request_id) && isProposalRecord(data.proposal) && (data.task === null || isRecord(data.task)); break;
+    case "voice_config": valid = isString(data.request_id) && isVoiceConfig(data.config); break;
+    case "voice_devices": valid = isString(data.request_id) && (data.kind === "input" || data.kind === "output") && Array.isArray(data.devices) && data.devices.every(isVoiceDeviceInfo); break;
+    case "voice_catalog": valid = isString(data.request_id) && Array.isArray(data.stt_models) && data.stt_models.every(isVoiceModelInfo) && Array.isArray(data.tts_voices) && data.tts_voices.every(isVoiceVoiceInfo); break;
+    case "voice_downloads": valid = isString(data.request_id) && Array.isArray(data.items) && data.items.every(isVoiceDownloadInfo); break;
+    case "voice_download_started": valid = isString(data.request_id) && isString(data.id); break;
+    case "voice_download_progress": valid = isString(data.id) && typeof data.received === "number" && typeof data.total === "number" && ["downloading", "done", "failed", "cancelled"].includes(data.state as string) && isNullableString(data.message); break;
+    case "voice_transcription": valid = isString(data.request_id) && isVoiceTranscription(data.transcription); break;
+    case "voice_synthesized": valid = isString(data.request_id) && isString(data.path); break;
+    case "voice_session_started": valid = isString(data.request_id) && isString(data.session); break;
+    case "voice_session_stopped": valid = isString(data.request_id) && isString(data.session); break;
+    case "voice_session_status": valid = isString(data.session) && isVoiceSessionStatus(data.status); break;
+    case "voice_turn": valid = isString(data.session) && isVoiceTurn(data.turn); break;
     default: throw new Error(`Core sent an unsupported protocol event: ${value.type}.`);
   }
   if (!valid) throw new Error(`Core sent an invalid ${value.type} event payload.`);

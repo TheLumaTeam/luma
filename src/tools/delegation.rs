@@ -89,8 +89,49 @@ struct AddTaskDependencyInput {
 #[derive(Deserialize)]
 struct CreateMonitorInput {
     monitor_type: String,
-    interval_seconds: u64,
+    /// "schedule" (default) or "file_changes".
+    #[serde(default)]
+    on: Option<String>,
+    #[serde(default)]
+    interval_seconds: Option<u64>,
     scope: Option<String>,
+    /// For file_changes: the folder to watch; defaults to your workspace.
+    #[serde(default)]
+    folder: Option<String>,
+    /// For file_changes: only changes to paths matching these globs count.
+    #[serde(default)]
+    paths: Vec<String>,
+    /// For file_changes: minimum minutes between runs (default 10).
+    #[serde(default)]
+    cooldown_minutes: Option<u64>,
+}
+
+pub struct ListMonitors {
+    store: RuntimeStore,
+    agent_id: String,
+}
+
+pub struct StopMonitor {
+    store: RuntimeStore,
+    agent_id: String,
+}
+
+impl ListMonitors {
+    pub fn new(store: RuntimeStore, agent_id: impl Into<String>) -> Self {
+        Self {
+            store,
+            agent_id: agent_id.into(),
+        }
+    }
+}
+
+impl StopMonitor {
+    pub fn new(store: RuntimeStore, agent_id: impl Into<String>) -> Self {
+        Self {
+            store,
+            agent_id: agent_id.into(),
+        }
+    }
 }
 
 impl ListTeammates {
@@ -191,6 +232,10 @@ impl Tool for CreateTeam {
         "create_team"
     }
 
+    fn is_builtin(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
         "Create a persistent Team of Teammates. Teams have a shared purpose and named specialist roles. Input JSON: {\"name\":\"Game Engine Development\",\"description\":\"Build and review the engine\"}."
     }
@@ -207,6 +252,10 @@ impl Tool for CreateTeam {
 impl Tool for ListTeams {
     fn name(&self) -> &str {
         "list_teams"
+    }
+
+    fn is_builtin(&self) -> bool {
+        true
     }
 
     fn description(&self) -> &str {
@@ -245,6 +294,10 @@ impl Tool for AddTeamMember {
         "add_team_member"
     }
 
+    fn is_builtin(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
         "Add a Teammate to a Team or update its role. Input JSON: {\"team_id\":\"team ID\",\"agent_id\":\"teammate ID\",\"role\":\"Graphics Engineer\"}. Use list_teammates to discover IDs."
     }
@@ -263,6 +316,10 @@ impl Tool for AddTeamMember {
 impl Tool for AddTaskDependency {
     fn name(&self) -> &str {
         "add_task_dependency"
+    }
+
+    fn is_builtin(&self) -> bool {
+        true
     }
 
     fn description(&self) -> &str {
@@ -290,18 +347,195 @@ impl Tool for AddTaskDependency {
     }
 }
 
+impl CreateMonitor {
+    /// A monitor that runs when files change: a workspace event source
+    /// (reused if this Teammate already watches the folder) and a trigger.
+    fn watch_files(
+        &self,
+        input: &CreateMonitorInput,
+        title: &str,
+        instructions: &str,
+    ) -> Result<String> {
+        use crate::event_sources::{FILES_CHANGED, SourceKind};
+        let agent = self
+            .store
+            .get_agent(&self.agent_id)?
+            .ok_or_else(|| anyhow::anyhow!("agent not found"))?;
+        let folder = input
+            .folder
+            .clone()
+            .or(agent.configuration.workspace.clone())
+            .ok_or_else(|| anyhow::anyhow!("you have no workspace; give a folder to watch"))?;
+        let canonical = std::path::Path::new(&folder)
+            .canonicalize()
+            .with_context(|| format!("folder does not exist: {folder}"))?
+            .display()
+            .to_string();
+        let source = match self
+            .store
+            .list_event_sources(Some(&self.agent_id))?
+            .into_iter()
+            .find(|source| {
+                source.kind == SourceKind::Workspace
+                    && source.workspace.as_deref() == Some(canonical.as_str())
+            }) {
+            Some(source) => source,
+            None => {
+                let name = std::path::Path::new(&canonical).file_name().map_or_else(
+                    || canonical.clone(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                self.store
+                    .create_event_source(
+                        &self.agent_id,
+                        SourceKind::Workspace,
+                        &format!("Files in {name}"),
+                        Some(&canonical),
+                    )?
+                    .source
+            }
+        };
+        let cooldown = input.cooldown_minutes.unwrap_or(10).clamp(1, 1_440);
+        let prompt = format!(
+            "Run the {title} monitor on the files that just changed.\n\n{instructions}\n\nLook only at what changed. If something should be fixed or changed, don't do it: suggest it with propose_action. If there is nothing the user needs to know, say so briefly."
+        );
+        let trigger = self.store.create_event_trigger_with(
+            &self.agent_id,
+            title,
+            &prompt,
+            FILES_CHANGED,
+            cooldown * 60,
+            Some(&source.id),
+            &input.paths,
+        )?;
+        Ok(serde_json::to_string_pretty(&serde_json::json!({
+            "monitor_id": trigger.id,
+            "title": trigger.title,
+            "folder": source.workspace,
+            "paths": trigger.path_filter,
+            "cooldown_minutes": cooldown,
+            "status": "watching for file changes",
+        }))?)
+    }
+}
+
+impl Tool for ListMonitors {
+    fn name(&self) -> &str {
+        "list_monitors"
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
+    }
+
+    fn is_builtin(&self) -> bool {
+        true
+    }
+
+    fn description(&self) -> &str {
+        "List your monitors that run when files change or webhooks arrive, with their IDs for stop_monitor. Scheduled monitors are listed by list_scheduled_tasks. Input JSON: {}."
+    }
+
+    fn execute(&self, _input: &str) -> Result<String> {
+        let sources = self.store.list_event_sources(Some(&self.agent_id))?;
+        let monitors = self
+            .store
+            .list_event_triggers(Some(&self.agent_id))?
+            .into_iter()
+            .filter(|trigger| trigger.source_id.is_some())
+            .map(|trigger| {
+                let source = sources
+                    .iter()
+                    .find(|source| Some(&source.id) == trigger.source_id.as_ref());
+                serde_json::json!({
+                    "monitor_id": trigger.id,
+                    "title": trigger.title,
+                    "on": trigger.event_type,
+                    "source": source.map(|source| source.title.clone()),
+                    "folder": source.and_then(|source| source.workspace.clone()),
+                    "paths": trigger.path_filter,
+                    "enabled": trigger.enabled,
+                    "source_error": source.and_then(|source| source.error.clone()),
+                })
+            })
+            .collect::<Vec<_>>();
+        Ok(serde_json::to_string_pretty(&monitors)?)
+    }
+}
+
+impl Tool for StopMonitor {
+    fn name(&self) -> &str {
+        "stop_monitor"
+    }
+
+    fn is_builtin(&self) -> bool {
+        true
+    }
+
+    fn description(&self) -> &str {
+        "Stop one of your file-change or webhook monitors. A folder nothing watches anymore is no longer watched. Input JSON: {\"monitor_id\":\"trigger_...\"}."
+    }
+
+    fn execute(&self, input: &str) -> Result<String> {
+        #[derive(Deserialize)]
+        struct StopInput {
+            monitor_id: String,
+        }
+        let input: StopInput =
+            serde_json::from_str(input).context("stop_monitor: invalid JSON input")?;
+        let trigger = self
+            .store
+            .list_event_triggers(Some(&self.agent_id))?
+            .into_iter()
+            .find(|trigger| trigger.id == input.monitor_id && trigger.source_id.is_some())
+            .ok_or_else(|| anyhow::anyhow!("you have no monitor {}", input.monitor_id))?;
+        self.store.delete_event_trigger(&trigger.id)?;
+        // Stop watching a folder no trigger uses. Webhooks stay: their
+        // senders were configured by the user.
+        if let Some(source_id) = trigger.source_id.as_deref() {
+            let unused = !self
+                .store
+                .list_event_triggers(Some(&self.agent_id))?
+                .iter()
+                .any(|other| other.source_id.as_deref() == Some(source_id));
+            if unused
+                && self
+                    .store
+                    .get_event_source(source_id)?
+                    .is_some_and(|source| {
+                        source.kind == crate::event_sources::SourceKind::Workspace
+                    })
+            {
+                self.store.delete_event_source(source_id)?;
+            }
+        }
+        Ok(format!("Stopped monitor {}.", trigger.id))
+    }
+}
+
 impl Tool for CreateMonitor {
     fn name(&self) -> &str {
         "create_monitor"
     }
 
+    fn is_builtin(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
-        "Create a recurring background monitor for a repository. Supported monitor_type values: repository_health, ci, dependencies, security. It creates a normal Luma schedule, so permissions and approval rules still apply to every run. Input JSON: {\"monitor_type\":\"repository_health\",\"interval_seconds\":3600,\"scope\":\"current repository\"}."
+        "Create a background monitor for a repository. Supported monitor_type values: repository_health, ci, dependencies, security. By default it runs on a schedule: {\"monitor_type\":\"repository_health\",\"interval_seconds\":3600,\"scope\":\"current repository\"}. With \"on\":\"file_changes\" it runs only when files in your workspace (or \"folder\", which you must be allowed to use) change, which avoids idle runs: {\"monitor_type\":\"repository_health\",\"on\":\"file_changes\",\"paths\":[\"src/**\"],\"cooldown_minutes\":10}. File-change runs have no network access, need approval for every change, and should suggest fixes with propose_action. Permissions and approval rules always apply."
     }
 
     fn execute(&self, input: &str) -> Result<String> {
         let input: CreateMonitorInput =
             serde_json::from_str(input).context("create_monitor: invalid JSON input")?;
+        let on_file_changes = match input.on.as_deref().map(str::trim) {
+            None | Some("") | Some("schedule") => false,
+            Some("file_changes") => true,
+            Some(other) => {
+                anyhow::bail!("unsupported on value {other}; use schedule or file_changes")
+            }
+        };
         let scope = input
             .scope
             .as_deref()
@@ -331,15 +565,21 @@ impl Tool for CreateMonitor {
                 "unsupported monitor_type; choose repository_health, ci, dependencies, or security"
             ),
         };
+        if on_file_changes {
+            return self.watch_files(&input, title, instructions);
+        }
         let prompt = format!(
             "Run the {title} monitor for {scope}.\n\n{instructions}\n\nCompare with prior monitor runs in this conversation when available. Save only durable, non-sensitive findings to memory. Summarize new findings, severity, evidence, and recommended next steps."
         );
+        let interval_seconds = input
+            .interval_seconds
+            .ok_or_else(|| anyhow::anyhow!("a scheduled monitor needs interval_seconds"))?;
         let schedule = self.store.create_schedule(
             &self.agent_id,
             title,
             &prompt,
             None,
-            Some(input.interval_seconds),
+            Some(interval_seconds),
         )?;
         Ok(serde_json::to_string_pretty(&serde_json::json!({
             "schedule_id": schedule.id,
@@ -354,6 +594,10 @@ impl Tool for CreateMonitor {
 impl Tool for ListTeammates {
     fn name(&self) -> &str {
         "list_teammates"
+    }
+
+    fn is_builtin(&self) -> bool {
+        true
     }
 
     fn description(&self) -> &str {
@@ -419,6 +663,14 @@ impl Tool for MessageTeammate {
         "message_teammate"
     }
 
+    fn is_luma_scoped(&self) -> bool {
+        true
+    }
+
+    fn is_builtin(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
         "Send another Teammate a message: a question, a heads-up or an answer. It wakes them in their own chat, where the user can see it; it doesn't wait for a reply. Use delegate_task instead when you need the result back to finish your own work. Include the context they need and never secrets. At most 3 per run. Input JSON: {\"teammate\":\"name or ID\",\"message\":\"...\"}."
     }
@@ -440,6 +692,10 @@ impl Tool for MessageTeammate {
 impl Tool for DelegateTask {
     fn name(&self) -> &str {
         "delegate_task"
+    }
+
+    fn is_builtin(&self) -> bool {
+        true
     }
 
     fn description(&self) -> &str {
@@ -473,6 +729,10 @@ impl Tool for DelegateTask {
 impl Tool for GetDelegatedTask {
     fn name(&self) -> &str {
         "get_delegated_task"
+    }
+
+    fn is_builtin(&self) -> bool {
+        true
     }
 
     fn description(&self) -> &str {
@@ -510,6 +770,10 @@ impl Tool for GetDelegatedTask {
 impl Tool for ListDelegatedTasks {
     fn name(&self) -> &str {
         "list_delegated_tasks"
+    }
+
+    fn is_builtin(&self) -> bool {
+        true
     }
 
     fn description(&self) -> &str {

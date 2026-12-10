@@ -272,13 +272,14 @@ Return JSON only."#,
         tracing::debug!(messages = request_messages.len(), "ReAct step started");
 
         for attempt in 0..2 {
-            let mut stream = match self
-                .model
-                .stream(CompletionRequest {
+            let stream_result = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(anyhow!("ReAct step interrupted.")),
+                result = self.model.stream(CompletionRequest {
                     messages: request_messages.clone(),
-                })
-                .await
-            {
+                }) => result,
+            };
+            let mut stream = match stream_result {
                 Ok(stream) => stream,
                 Err(error) => {
                     tracing::error!(error = %error, attempt, "ReAct step failed");
@@ -313,9 +314,19 @@ Return JSON only."#,
                 Ok(action) => return Ok(convert_response(action)),
                 Err(error) if attempt == 0 => {
                     tracing::warn!(error = %error, "ReAct response did not satisfy the action protocol; retrying once");
+                    // Show the model what it wrote. Without it, a model that
+                    // narrated ("Let me check the workspace first.") cannot
+                    // tell what went wrong and narrates again, and the run
+                    // then ends on a tool-less fallback answer.
+                    if !response.trim().is_empty() {
+                        request_messages.push(Message {
+                            role: MessageRole::Assistant,
+                            content: response.clone(),
+                        });
+                    }
                     request_messages.push(Message {
                         role: MessageRole::User,
-                        content: "Your previous response did not follow the required action protocol. Try again. Return exactly one JSON object with type tool, answer, or plan. Do not include prose, XML, Markdown, or provider-specific tool markup. If the request is conversational, return an answer object.".into(),
+                        content: "Your previous response did not follow the required action protocol, so nothing happened and the user did not see it. If you described a step you are about to take, return that tool action now. If your reply is the final response, return it as an answer object. Return exactly one JSON object with type tool, answer, or plan. Do not include prose, XML, Markdown, or provider-specific tool markup.".into(),
                     });
                 }
                 Err(error) => return Err(error),
@@ -745,6 +756,71 @@ mod tests {
                 .content
                 .contains("did not follow the required action protocol")
         );
+    }
+
+    /// Models often narrate ("Let me look at the workspace first.") instead
+    /// of acting. The retry must show them that reply, or they narrate again
+    /// and the run falls back to a tool-less answer that ends the task.
+    #[tokio::test]
+    async fn retry_shows_the_model_its_narration_and_asks_for_the_action() {
+        let narration = "Let me look at the workspace first.";
+        let model = SequenceModel {
+            responses: Arc::new(Mutex::new(VecDeque::from([
+                narration.into(),
+                r#"{"type":"tool","name":"list_directory","input":"."}"#.into(),
+            ]))),
+            requests: Arc::new(Mutex::new(Vec::new())),
+        };
+        let requests = model.requests.clone();
+        let mut registry = ToolRegistry::new();
+        registry.register(DummyTool {
+            name: "list_directory".into(),
+        });
+        let react = ReAct::new_teammate(model, &registry);
+        react
+            .next_action(Vec::new(), CancellationToken::new())
+            .await
+            .unwrap();
+        let captured = requests.lock().unwrap();
+        let retry = &captured[1];
+        let echoed = &retry[retry.len() - 2];
+        assert_eq!(echoed.role, MessageRole::Assistant);
+        assert_eq!(echoed.content, narration);
+        assert!(retry.last().unwrap().content.contains("tool action"));
+    }
+
+    struct PendingModel;
+
+    #[async_trait::async_trait]
+    impl Model for PendingModel {
+        async fn stream(&self, _request: CompletionRequest) -> Result<ModelStream> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_model_stream_initialization() {
+        let registry = ToolRegistry::new();
+        let react = ReAct::new(PendingModel, &registry);
+        let cancel = CancellationToken::new();
+        let cancel_after_start = cancel.clone();
+        let cancellation = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            cancel_after_start.cancel();
+        });
+
+        let result = tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            react.next_action(Vec::new(), cancel),
+        )
+        .await;
+        cancellation.await.unwrap();
+
+        assert!(
+            result.is_ok(),
+            "cancellation must not wait for the provider"
+        );
+        assert!(result.unwrap().is_err());
     }
 
     struct DummyTool {

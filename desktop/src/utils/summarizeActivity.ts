@@ -22,6 +22,9 @@ const GITHUB_READ = repeated("Checking GitHub", "Checked GitHub");
 const GITHUB_WRITE: Phrase = { doing: "Posting to GitHub", done: (count) => `Posted to GitHub${times(count)}` };
 const CACHE_READ = repeated("Checking saved work", "Checked saved work");
 const CACHE_WRITE: Phrase = { doing: "Saving work", done: (count) => `Made ${plural(count, "change")} to saved work` };
+const PAGES_READ = repeated("Checking the Pages", "Checked the Pages");
+const PAGE_SAVE: Phrase = { doing: "Saving a Page", done: (count) => `Saved ${plural(count, "Page")}` };
+const PAGE_DELETE: Phrase = { doing: "Deleting a Page", done: (count) => `Deleted ${plural(count, "Page")}` };
 const RECALL: Phrase = { doing: "Checking notes", done: () => "Checked notes" };
 const REMEMBER: Phrase = { doing: "Saving a note", done: () => "Saved a note" };
 const SKILLS_LIST = repeated("Checking available skills", "Checked available skills");
@@ -34,6 +37,7 @@ const DELEGATE: Phrase = { doing: "Asking a teammate", done: () => "Worked with 
 const TEAMS = repeated("Organizing the team", "Organized the team");
 const ROLE: Phrase = { doing: "Updating its role", done: () => "Updated its role" };
 const ASK: Phrase = { doing: "Asking you a question", done: (count) => (count === 1 ? "Asked you a question" : `Asked you ${count} questions`) };
+const PROPOSE: Phrase = { doing: "Writing up a suggestion", done: (count) => `Suggested ${plural(count, "thing")} for you to approve` };
 const MESSAGE: Phrase = { doing: "Sending you a message", done: (count) => `Sent you ${plural(count, "message")}` };
 const METRICS = repeated("Checking how work went", "Checked how work went");
 const OTHER: Phrase = { doing: "Working", done: (count) => `Took ${plural(count, "other step")}` };
@@ -53,12 +57,16 @@ export const PHRASES: Record<string, Phrase> = {
   github_create_issue: GITHUB_WRITE, github_create_pull_request: GITHUB_WRITE, github_comment_on_issue: GITHUB_WRITE,
   cache_read: CACHE_READ, cache_list: CACHE_READ,
   cache_write: CACHE_WRITE, cache_create_directory: CACHE_WRITE, cache_delete: CACHE_WRITE,
+  list_pages: PAGES_READ, read_page: PAGES_READ,
+  save_page: PAGE_SAVE, delete_page: PAGE_DELETE,
   recall_memory: RECALL, save_memory: REMEMBER,
   list_skills: SKILLS_LIST, load_skill: SKILL_LOAD,
   list_routines: ROUTINES, load_routine: ROUTINES,
   propose_skill: DRAFT, learn_workflow: DRAFT,
   list_scheduled_tasks: SCHEDULE_READ,
-  schedule_task: SCHEDULE_WRITE, cancel_scheduled_task: SCHEDULE_WRITE, create_monitor: SCHEDULE_WRITE,
+  schedule_task: SCHEDULE_WRITE, cancel_scheduled_task: SCHEDULE_WRITE, create_monitor: SCHEDULE_WRITE, stop_monitor: SCHEDULE_WRITE,
+  list_monitors: SCHEDULE_READ,
+  propose_action: PROPOSE,
   delegate_task: DELEGATE, message_teammate: DELEGATE, get_delegated_task: DELEGATE, list_delegated_tasks: DELEGATE, list_teammates: DELEGATE, add_task_dependency: DELEGATE,
   create_team: TEAMS, add_team_member: TEAMS, list_teams: TEAMS,
   set_my_role: ROLE,

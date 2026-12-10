@@ -404,6 +404,11 @@ pub enum ClientMessage {
         prompt: String,
         event_type: String,
         cooldown_seconds: u64,
+        /// Required for `workspace.files_changed` and `webhook.received`.
+        #[serde(default)]
+        source_id: Option<String>,
+        #[serde(default)]
+        path_filter: Vec<String>,
     },
     EventTriggerDelete {
         request_id: String,
@@ -426,6 +431,148 @@ pub enum ClientMessage {
     UsageSummary {
         request_id: String,
         agent_id: String,
+    },
+    /// Notification history, newest first. Additive: `notifications`.
+    NotificationsList {
+        request_id: String,
+        #[serde(default)]
+        limit: Option<usize>,
+        #[serde(default)]
+        unread_only: bool,
+    },
+    /// Mark notifications read; all of them when `ids` is null.
+    NotificationsMarkRead {
+        request_id: String,
+        #[serde(default)]
+        ids: Option<Vec<String>>,
+    },
+    NotificationSettingsGet {
+        request_id: String,
+    },
+    NotificationSettingsSave {
+        request_id: String,
+        settings: crate::notifications::NotificationSettings,
+    },
+    /// Query (`enabled: null`) or change whether the gateway starts at
+    /// login. Additive: `gateway_autostart`.
+    GatewayAutostart {
+        request_id: String,
+        #[serde(default)]
+        enabled: Option<bool>,
+    },
+    /// Workspace and webhook event sources. Additive: `event_sources`.
+    EventSourcesList {
+        request_id: String,
+        #[serde(default)]
+        agent_id: Option<String>,
+    },
+    EventSourceCreate {
+        request_id: String,
+        agent_id: String,
+        kind: crate::event_sources::SourceKind,
+        title: String,
+        #[serde(default)]
+        workspace: Option<String>,
+    },
+    EventSourceSetEnabled {
+        request_id: String,
+        id: String,
+        enabled: bool,
+    },
+    EventSourceDelete {
+        request_id: String,
+        id: String,
+    },
+    /// Suggestions from Teammates. Additive: `proposals`.
+    ProposalsList {
+        request_id: String,
+        #[serde(default)]
+        agent_id: Option<String>,
+        #[serde(default)]
+        include_resolved: bool,
+    },
+    /// Accept (queue the action as a task) or dismiss a suggestion.
+    ProposalResolve {
+        request_id: String,
+        id: String,
+        accept: bool,
+    },
+
+    // -- Live Voices (local speech) ---------------------------------------
+    /// Get the persisted voice preferences. Additive: `voice`.
+    VoiceConfig {
+        request_id: String,
+    },
+    /// Merge `config` into persisted voice preferences without overwriting
+    /// unrelated settings.
+    VoiceSaveConfig {
+        request_id: String,
+        config: crate::voice::config::VoiceConfig,
+    },
+    /// Enumerate input or output audio devices.
+    VoiceDevices {
+        request_id: String,
+        kind: crate::voice::audio::DeviceKind,
+    },
+    /// Scan installed STT models and TTS voices.
+    VoiceCatalog {
+        request_id: String,
+    },
+    /// List the speech models and voices that can be downloaded in the app.
+    VoiceDownloads {
+        request_id: String,
+    },
+    /// Start downloading a catalog entry by id. Progress is pushed as
+    /// `voice_download_progress` events until it finishes, fails or is cancelled.
+    VoiceDownloadStart {
+        request_id: String,
+        id: String,
+    },
+    /// Cancel a running download. Not answered; progress reports `cancelled`.
+    VoiceDownloadCancel {
+        request_id: String,
+        id: String,
+    },
+    /// Transcribe a recorded audio file with the configured STT provider.
+    VoiceTranscribe {
+        request_id: String,
+        audio: String,
+        model: Option<String>,
+        language: Option<String>,
+    },
+    /// Synthesize `text` with the configured TTS provider; `output` optionally
+    /// pins the destination WAV path.
+    VoiceSynthesize {
+        request_id: String,
+        text: String,
+        voice: Option<String>,
+        #[serde(default)]
+        output: Option<String>,
+    },
+    /// Start a live voice session. Status and turns are pushed as
+    /// `voice_session_status` / `voice_turn` events until stopped.
+    VoiceSessionStart {
+        request_id: String,
+        /// Partial voice preferences to apply before starting; `None` uses the
+        /// saved config.
+        #[serde(default)]
+        config: Option<crate::voice::config::VoiceConfig>,
+        /// The name of the agent whose replies this session speaks. `None`
+        /// uses the conversation model as a lightweight spoken assistant.
+        agent: Option<String>,
+    },
+    VoiceSessionStop {
+        request_id: String,
+        session: String,
+    },
+    VoiceSessionMute {
+        request_id: String,
+        session: String,
+        muted: bool,
+    },
+    VoiceSessionInterrupt {
+        request_id: String,
+        session: String,
     },
 }
 
@@ -511,6 +658,30 @@ impl ClientMessage {
             | Self::EventTriggerSetEnabled { request_id, .. }
             | Self::EventsSince { request_id, .. }
             | Self::UsageSummary { request_id, .. }
+            | Self::NotificationsList { request_id, .. }
+            | Self::NotificationsMarkRead { request_id, .. }
+            | Self::NotificationSettingsGet { request_id }
+            | Self::NotificationSettingsSave { request_id, .. }
+            | Self::GatewayAutostart { request_id, .. }
+            | Self::EventSourcesList { request_id, .. }
+            | Self::EventSourceCreate { request_id, .. }
+            | Self::EventSourceSetEnabled { request_id, .. }
+            | Self::EventSourceDelete { request_id, .. }
+            | Self::ProposalsList { request_id, .. }
+            | Self::ProposalResolve { request_id, .. }
+            | Self::VoiceConfig { request_id }
+            | Self::VoiceSaveConfig { request_id, .. }
+            | Self::VoiceDevices { request_id, .. }
+            | Self::VoiceCatalog { request_id }
+            | Self::VoiceDownloads { request_id }
+            | Self::VoiceDownloadStart { request_id, .. }
+            | Self::VoiceDownloadCancel { request_id, .. }
+            | Self::VoiceTranscribe { request_id, .. }
+            | Self::VoiceSynthesize { request_id, .. }
+            | Self::VoiceSessionStart { request_id, .. }
+            | Self::VoiceSessionStop { request_id, .. }
+            | Self::VoiceSessionMute { request_id, .. }
+            | Self::VoiceSessionInterrupt { request_id, .. }
             | Self::RuntimeCapabilities { request_id } => Some(request_id),
             Self::GetCommands { request_id } => Some(request_id),
             Self::RunCommand { request_id, .. } => Some(request_id),
@@ -615,6 +786,30 @@ impl ClientMessage {
             | Self::EventTriggerSetEnabled { .. }
             | Self::EventsSince { .. }
             | Self::UsageSummary { .. }
+            | Self::NotificationsList { .. }
+            | Self::NotificationsMarkRead { .. }
+            | Self::NotificationSettingsGet { .. }
+            | Self::NotificationSettingsSave { .. }
+            | Self::GatewayAutostart { .. }
+            | Self::EventSourcesList { .. }
+            | Self::EventSourceCreate { .. }
+            | Self::EventSourceSetEnabled { .. }
+            | Self::EventSourceDelete { .. }
+            | Self::ProposalsList { .. }
+            | Self::ProposalResolve { .. }
+            | Self::VoiceConfig { .. }
+            | Self::VoiceSaveConfig { .. }
+            | Self::VoiceDevices { .. }
+            | Self::VoiceCatalog { .. }
+            | Self::VoiceDownloads { .. }
+            | Self::VoiceDownloadStart { .. }
+            | Self::VoiceDownloadCancel { .. }
+            | Self::VoiceTranscribe { .. }
+            | Self::VoiceSynthesize { .. }
+            | Self::VoiceSessionStart { .. }
+            | Self::VoiceSessionStop { .. }
+            | Self::VoiceSessionMute { .. }
+            | Self::VoiceSessionInterrupt { .. }
             | Self::RuntimeCapabilities { .. }
             | Self::RuntimeSubscribe { .. }
             | Self::AgentPresenceList { .. }
@@ -889,6 +1084,111 @@ pub enum ServerEvent {
     },
     RuntimeNotice {
         event: crate::runtime::RuntimeEvent,
+    },
+    Notifications {
+        request_id: String,
+        notifications: Vec<crate::notifications::NotificationRecord>,
+        unread: u64,
+    },
+    NotificationsMarked {
+        request_id: String,
+        changed: usize,
+        unread: u64,
+    },
+    NotificationSettings {
+        request_id: String,
+        settings: crate::notifications::NotificationSettings,
+    },
+    GatewayAutostart {
+        request_id: String,
+        status: crate::autostart::AutostartStatus,
+    },
+    EventSources {
+        request_id: String,
+        sources: Vec<crate::event_sources::EventSourceRecord>,
+    },
+    /// A created or changed source. `token` is set only on creating a
+    /// webhook source, the one time it is shown.
+    EventSourceSaved {
+        request_id: String,
+        source: crate::event_sources::EventSourceRecord,
+        #[serde(default)]
+        token: Option<String>,
+    },
+    EventSourceDeleted {
+        request_id: String,
+        deleted: bool,
+    },
+    Proposals {
+        request_id: String,
+        proposals: Vec<crate::proposals::ProposalRecord>,
+    },
+    /// `task` is the task an accepted proposal queued.
+    ProposalResolved {
+        request_id: String,
+        proposal: crate::proposals::ProposalRecord,
+        #[serde(default)]
+        task: Option<crate::runtime::TaskRecord>,
+    },
+
+    // -- Live Voices ------------------------------------------------------
+    VoiceConfig {
+        request_id: String,
+        config: crate::voice::config::VoiceConfig,
+    },
+    VoiceDevices {
+        request_id: String,
+        kind: crate::voice::audio::DeviceKind,
+        devices: Vec<crate::voice::audio::DeviceInfo>,
+    },
+    VoiceCatalog {
+        request_id: String,
+        stt_models: Vec<crate::voice::stt::ModelInfo>,
+        tts_voices: Vec<crate::voice::tts::VoiceInfo>,
+    },
+    VoiceDownloads {
+        request_id: String,
+        items: Vec<crate::voice::download::DownloadInfo>,
+    },
+    VoiceDownloadStarted {
+        request_id: String,
+        id: String,
+    },
+    /// Pushed while a download runs and once when it ends.
+    VoiceDownloadProgress {
+        id: String,
+        received: u64,
+        total: u64,
+        state: crate::voice::download::DownloadState,
+        message: Option<String>,
+    },
+    VoiceTranscription {
+        request_id: String,
+        transcription: crate::voice::stt::Transcription,
+    },
+    VoiceSynthesized {
+        request_id: String,
+        path: String,
+    },
+    /// A started session's id.
+    VoiceSessionStarted {
+        request_id: String,
+        session: String,
+    },
+    VoiceSessionStopped {
+        request_id: String,
+        session: String,
+    },
+    /// Pushed while a live session runs: the current phase for the activity
+    /// indicator and session status.
+    VoiceSessionStatus {
+        session: String,
+        status: crate::voice::live::SessionStatus,
+    },
+    /// Pushed as a live session recognizes/speaks a turn.
+    VoiceTurn {
+        session: String,
+        turn: crate::voice::live::Turn,
     },
 }
 
@@ -1214,5 +1514,25 @@ mod tests {
         })
         .unwrap();
         assert!(actions.contains(r#""type":"task_actions_reconciled""#));
+    }
+
+    /// `shared/protocol-fixtures/presence.json` is also parsed by the
+    /// TypeScript tests, so both copies of the protocol must accept it.
+    #[test]
+    fn presence_fixtures_parse_in_rust_as_in_typescript() {
+        let fixtures: serde_json::Value =
+            serde_json::from_str(include_str!("../shared/protocol-fixtures/presence.json"))
+                .unwrap();
+        for message in fixtures["client_messages"].as_array().unwrap() {
+            let parsed: ClientMessage = serde_json::from_value(message.clone())
+                .unwrap_or_else(|error| panic!("{message}: {error}"));
+            assert!(parsed.request_id().is_some(), "{message}");
+        }
+        for event in fixtures["server_events"].as_array().unwrap() {
+            let parsed: ServerEvent = serde_json::from_value(event.clone())
+                .unwrap_or_else(|error| panic!("{event}: {error}"));
+            // Serializing again yields the same wire shape.
+            assert_eq!(&serde_json::to_value(&parsed).unwrap(), event);
+        }
     }
 }

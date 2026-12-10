@@ -46,3 +46,10 @@ test("known housekeeping tools read naturally", () => {
 test("an unknown tool falls back to its name in words", () => {
   expect(friendlyToolLabel("make_thumbnail", "")).toBe("Make thumbnail");
 });
+
+test("Pages are named in plain words, never as cache paths", () => {
+  expect(friendlyToolLabel("save_page", '{"name":"event-landing","html":"<h1>x</h1>"}')).toBe("Saved the event landing Page");
+  expect(friendlyToolLabel("read_page", '{"name":"pages/drafts/spring_sale.html"}')).toBe("Read the spring sale Page");
+  expect(friendlyToolLabel("delete_page", "{}")).toBe("Deleted a Page");
+  expect(friendlyToolLabel("list_pages", "{}")).toBe("Looked through the Pages");
+});

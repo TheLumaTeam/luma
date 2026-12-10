@@ -52,6 +52,10 @@ impl Tool for ListRoutines {
         "list_routines"
     }
 
+    fn is_builtin(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
         "List reusable routines installed for this workspace or user. Routines are reviewed Markdown procedures stored in .luma/routines. Input: {}."
     }
@@ -78,6 +82,10 @@ impl Tool for ListRoutines {
 impl Tool for LoadRoutine {
     fn name(&self) -> &str {
         "load_routine"
+    }
+
+    fn is_builtin(&self) -> bool {
+        true
     }
 
     fn description(&self) -> &str {
@@ -123,6 +131,10 @@ impl Tool for LoadRoutine {
 impl Tool for LearnWorkflow {
     fn name(&self) -> &str {
         "learn_workflow"
+    }
+
+    fn is_builtin(&self) -> bool {
+        true
     }
 
     fn description(&self) -> &str {

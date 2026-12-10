@@ -474,6 +474,10 @@ impl Tool for FindSymbols {
         "find_symbols"
     }
 
+    fn is_read_only(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
         "Find function, type, class, trait, enum, and module declarations. Input JSON: {\"query\":\"optional symbol-name regex\",\"path\":\"optional directory\",\"language\":\"optional rust|python|typescript|javascript|go|swift|java|c|cpp\"}."
     }
@@ -520,6 +524,10 @@ impl Tool for FindSymbols {
 impl Tool for FindReferences {
     fn name(&self) -> &str {
         "find_references"
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
     }
 
     fn description(&self) -> &str {

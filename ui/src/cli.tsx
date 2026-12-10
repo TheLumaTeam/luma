@@ -11,6 +11,8 @@ import { createInterface } from "node:readline/promises";
 import { App } from "./App";
 import { TeammatesManager } from "./TeammatesManager";
 import { LumaClient } from "./client";
+import { formatNotification, formatProposal } from "./notifications";
+import { formatSource, webhookExample } from "./eventSources";
 import { userError } from "./errors";
 import { detectMode, queryBackground } from "./terminalBackground";
 import { setMode } from "./theme";
@@ -18,6 +20,12 @@ import { startDesktopServer, stopDesktopServer } from "./server";
 import { repair, update } from "./update";
 import type { ClientMessage, ServerEvent } from "./protocol";
 import type { AgentConfiguration, AgentKind, MemoryScope } from "./protocol";
+import {
+  EVENT_TRIGGER_TYPES,
+  type EventSourceKind,
+  type EventTriggerType,
+} from "../../shared/protocol";
+import { setup } from "./setup";
 
 type RequestEvent = Extract<ServerEvent, { data: { request_id: string } }>;
 
@@ -350,7 +358,10 @@ async function mcpInfo(id: string) {
   runCoreCommand(["mcp", "info", id]);
 }
 
-async function mcpInstall(id: string, options: { option?: string; input: string[] }) {
+async function mcpInstall(
+  id: string,
+  options: { option?: string; input: string[] },
+) {
   runCoreCommand([
     "mcp",
     "install",
@@ -391,7 +402,9 @@ async function doctor(options: { repair?: boolean }) {
   } catch (error) {
     // A Core too broken to run is also something reinstalling fixes.
     if (!options.repair) {
-      throw new Error(`${userError(error)}\nTo reinstall this release, run: luma doctor --repair`);
+      throw new Error(
+        `${userError(error)}\nTo reinstall this release, run: luma doctor --repair`,
+      );
     }
     process.stderr.write(`${userError(error)}\n`);
     await repair();
@@ -770,6 +783,254 @@ async function memoryList(scope: MemoryScope, scopeId: string) {
   });
 }
 
+async function notificationsList(options: { unread?: boolean; limit: string }) {
+  const limit = Number(options.limit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 500)
+    throw new Error("--limit must be an integer from 1 to 500.");
+  await withClient(async (client) => {
+    const requestId = crypto.randomUUID();
+    const event = await request(
+      client,
+      {
+        type: "notifications_list",
+        data: {
+          request_id: requestId,
+          limit,
+          unread_only: options.unread === true,
+        },
+      },
+      "notifications",
+      requestId,
+    );
+    for (const item of event.data.notifications)
+      process.stdout.write(`${formatNotification(item)}\n`);
+    if (event.data.notifications.length === 0)
+      process.stdout.write("No notifications.\n");
+    else process.stdout.write(`\n${event.data.unread} unread.\n`);
+  });
+}
+
+async function sourcesList(agentId?: string) {
+  await withClient(async (client) => {
+    const requestId = crypto.randomUUID();
+    const event = await request(
+      client,
+      {
+        type: "event_sources_list",
+        data: { request_id: requestId, agent_id: agentId ?? null },
+      },
+      "event_sources",
+      requestId,
+    );
+    for (const source of event.data.sources)
+      process.stdout.write(`${formatSource(source)}\n`);
+    if (event.data.sources.length === 0)
+      process.stdout.write("No event sources.\n");
+  });
+}
+
+async function sourceAdd(
+  kind: EventSourceKind,
+  agentId: string,
+  title: string,
+  folder?: string,
+) {
+  await withClient(async (client) => {
+    const requestId = crypto.randomUUID();
+    const event = await request(
+      client,
+      {
+        type: "event_source_create",
+        data: {
+          request_id: requestId,
+          agent_id: agentId,
+          kind,
+          title,
+          workspace: folder ? resolve(folder) : null,
+        },
+      },
+      "event_source_saved",
+      requestId,
+    );
+    process.stdout.write(`${formatSource(event.data.source)}\n`);
+    if (event.data.token && event.data.source.url)
+      process.stdout.write(
+        `\nToken (shown only now):\n  ${event.data.token}\n\nTest it:\n${webhookExample(event.data.source.url, event.data.token)}\n`,
+      );
+  });
+}
+
+async function sourceSetEnabled(id: string, enabled: boolean) {
+  await withClient(async (client) => {
+    const requestId = crypto.randomUUID();
+    const event = await request(
+      client,
+      {
+        type: "event_source_set_enabled",
+        data: { request_id: requestId, id, enabled },
+      },
+      "event_source_saved",
+      requestId,
+    );
+    process.stdout.write(`${formatSource(event.data.source)}\n`);
+  });
+}
+
+async function sourceRemove(id: string) {
+  await withClient(async (client) => {
+    const requestId = crypto.randomUUID();
+    const event = await request(
+      client,
+      { type: "event_source_delete", data: { request_id: requestId, id } },
+      "event_source_deleted",
+      requestId,
+    );
+    process.stdout.write(
+      event.data.deleted
+        ? `Removed ${id} and its triggers.\n`
+        : `No source ${id}.\n`,
+    );
+  });
+}
+
+async function triggersList(agentId?: string) {
+  await withClient(async (client) => {
+    const requestId = crypto.randomUUID();
+    const event = await request(
+      client,
+      {
+        type: "event_triggers_list",
+        data: { request_id: requestId, agent_id: agentId ?? null },
+      },
+      "event_triggers",
+      requestId,
+    );
+    for (const trigger of event.data.triggers)
+      process.stdout.write(
+        `${trigger.id}  ${trigger.title}  on ${trigger.event_type}${trigger.source_id ? ` from ${trigger.source_id}` : ""}${trigger.path_filter?.length ? ` (${trigger.path_filter.join(", ")})` : ""}  cooldown ${Math.round(trigger.cooldown_seconds / 60)}m${trigger.enabled ? "" : "  paused"}\n`,
+      );
+    if (event.data.triggers.length === 0)
+      process.stdout.write("No event triggers.\n");
+  });
+}
+
+async function triggerAdd(
+  agentId: string,
+  eventType: string,
+  promptWords: string[],
+  options: {
+    title?: string;
+    source?: string;
+    paths?: string;
+    cooldown: string;
+  },
+) {
+  if (!(EVENT_TRIGGER_TYPES as readonly string[]).includes(eventType))
+    throw new Error(`Event must be one of: ${EVENT_TRIGGER_TYPES.join(", ")}.`);
+  const minutes = Number(options.cooldown);
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440)
+    throw new Error("--cooldown must be 1 to 1440 minutes.");
+  const prompt = promptWords.join(" ").trim();
+  await withClient(async (client) => {
+    const requestId = crypto.randomUUID();
+    const event = await request(
+      client,
+      {
+        type: "event_trigger_create",
+        data: {
+          request_id: requestId,
+          agent_id: agentId,
+          title: options.title ?? prompt.slice(0, 60),
+          prompt,
+          event_type: eventType as EventTriggerType,
+          cooldown_seconds: minutes * 60,
+          source_id: options.source ?? null,
+          path_filter: (options.paths ?? "")
+            .split(",")
+            .map((glob) => glob.trim())
+            .filter(Boolean),
+        },
+      },
+      "event_trigger_saved",
+      requestId,
+    );
+    process.stdout.write(`Created trigger ${event.data.trigger.id}.\n`);
+  });
+}
+
+async function triggerRemove(id: string) {
+  await withClient(async (client) => {
+    const requestId = crypto.randomUUID();
+    const event = await request(
+      client,
+      { type: "event_trigger_delete", data: { request_id: requestId, id } },
+      "event_trigger_deleted",
+      requestId,
+    );
+    process.stdout.write(
+      event.data.deleted ? `Removed ${id}.\n` : `No trigger ${id}.\n`,
+    );
+  });
+}
+
+async function proposalsList(options: { all?: boolean }) {
+  await withClient(async (client) => {
+    const requestId = crypto.randomUUID();
+    const event = await request(
+      client,
+      {
+        type: "proposals_list",
+        data: {
+          request_id: requestId,
+          agent_id: null,
+          include_resolved: options.all === true,
+        },
+      },
+      "proposals",
+      requestId,
+    );
+    process.stdout.write(event.data.proposals.map(formatProposal).join("\n\n"));
+    process.stdout.write(
+      event.data.proposals.length === 0 ? "No suggestions.\n" : "\n",
+    );
+  });
+}
+
+async function proposalResolve(id: string, accept: boolean) {
+  await withClient(async (client) => {
+    const requestId = crypto.randomUUID();
+    const event = await request(
+      client,
+      { type: "proposal_resolve", data: { request_id: requestId, id, accept } },
+      "proposal_resolved",
+      requestId,
+    );
+    process.stdout.write(
+      event.data.task
+        ? `Approved. Queued task ${event.data.task.id}.\n`
+        : `Dismissed ${event.data.proposal.title}.\n`,
+    );
+  });
+}
+
+async function notificationsRead(ids: string[]) {
+  await withClient(async (client) => {
+    const requestId = crypto.randomUUID();
+    const event = await request(
+      client,
+      {
+        type: "notifications_mark_read",
+        data: { request_id: requestId, ids: ids.length > 0 ? ids : null },
+      },
+      "notifications_marked",
+      requestId,
+    );
+    process.stdout.write(
+      `Marked ${event.data.changed} read; ${event.data.unread} unread.\n`,
+    );
+  });
+}
+
 async function schedulesList() {
   await withClient(async (client) => {
     const requestId = crypto.randomUUID();
@@ -917,13 +1178,13 @@ async function ask(prompt: string[]) {
 export async function runCli(argv: string[]) {
   const program = new Command()
     .name("luma")
-    .description("Luma — an AI coding agent")
+    .description("Luma — an all-in-one AI coding agent")
     .version(process.env.LUMA_VERSION ?? "development")
     .action(() => launchInteractive());
 
   program
-    .command("setup")
-    .description("Configure the model provider and ReAct model")
+    .command("model")
+    .description("Configure the model provider")
     .action(() => launchInteractive(true));
 
   program
@@ -989,6 +1250,14 @@ export async function runCli(argv: string[]) {
     .command("restart")
     .description("Restart the gateway")
     .action(gatewayRestart);
+  gateway
+    .command("autostart <state>")
+    .description("Start the gateway at login: on, off or status (macOS)")
+    .action((state: string) => {
+      if (!["on", "off", "status"].includes(state))
+        throw new Error("Use on, off or status.");
+      runCoreCommand(["gateway", "autostart", state]);
+    });
   gateway
     .command("logs")
     .description("Show recent gateway log output")
@@ -1210,6 +1479,92 @@ export async function runCli(argv: string[]) {
     .description("Add a memory entry")
     .action(memoryAdd);
 
+  const notifications = program
+    .command("notifications")
+    .description("Show notification history from your Teammates")
+    .option("--unread", "Only unread notifications")
+    .option("-n, --limit <count>", "Number of notifications to show", "30")
+    .action(notificationsList);
+  notifications
+    .command("read [ids...]")
+    .description("Mark notifications read (all when no IDs are given)")
+    .action((ids: string[]) => notificationsRead(ids ?? []));
+
+  const proposals = program
+    .command("proposals")
+    .description(
+      "Actions your Teammates suggest; nothing runs until you approve",
+    )
+    .option("--all", "Include approved, dismissed and expired ones")
+    .action(proposalsList);
+  proposals
+    .command("accept <id>")
+    .description(
+      "Approve a suggestion; it runs as a normal task for that Teammate",
+    )
+    .action((id: string) => proposalResolve(id, true));
+  proposals
+    .command("dismiss <id>")
+    .description("Dismiss a suggestion")
+    .action((id: string) => proposalResolve(id, false));
+
+  const sources = program
+    .command("sources")
+    .description("Folders and webhooks whose events can start Teammate work");
+  sources
+    .command("list [agent-id]")
+    .description("List event sources")
+    .action((agentId?: string) => sourcesList(agentId));
+  sources
+    .command("add-folder <agent-id> <name> <folder>")
+    .description("Watch a folder the Teammate may use for file changes")
+    .action((agentId: string, name: string, folder: string) =>
+      sourceAdd("workspace", agentId, name, folder),
+    );
+  sources
+    .command("add-webhook <agent-id> <name>")
+    .description("Create a local webhook; its token is shown once")
+    .action((agentId: string, name: string) =>
+      sourceAdd("webhook", agentId, name),
+    );
+  sources
+    .command("pause <id>")
+    .description("Stop recording events from a source")
+    .action((id: string) => sourceSetEnabled(id, false));
+  sources
+    .command("resume <id>")
+    .description("Record events again (also retries a source with an error)")
+    .action((id: string) => sourceSetEnabled(id, true));
+  sources
+    .command("remove <id>")
+    .description("Remove a source and the triggers that use it")
+    .action(sourceRemove);
+
+  const triggers = program
+    .command("triggers")
+    .description("Start Teammate work when events happen");
+  triggers
+    .command("list [agent-id]")
+    .description("List event triggers")
+    .action((agentId?: string) => triggersList(agentId));
+  triggers
+    .command("add <agent-id> <event> <prompt...>")
+    .description(
+      `Create a trigger; <event> is one of ${EVENT_TRIGGER_TYPES.join(", ")}`,
+    )
+    .option("--title <title>", "Trigger name")
+    .option("--source <source-id>", "Event source, for file and webhook events")
+    .option(
+      "--paths <globs>",
+      "Comma-separated globs; only matching file changes count",
+    )
+    .option("--cooldown <minutes>", "Minimum minutes between runs", "60")
+    .action(triggerAdd);
+  triggers
+    .command("remove <id>")
+    .description("Remove a trigger")
+    .action(triggerRemove);
+
   const schedules = program
     .command("schedules")
     .description("Manage recurring work");
@@ -1236,6 +1591,8 @@ export async function runCli(argv: string[]) {
     .command("ask <prompt...>")
     .description("Send a one-shot prompt to Luma")
     .action(ask);
+
+  program.command("setup").description("Setup Luma").action(setup);
 
   await program.parseAsync(argv, { from: "user" });
 }

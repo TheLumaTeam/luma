@@ -25,6 +25,10 @@ impl Tool for SearchFiles {
         "search_files"
     }
 
+    fn is_read_only(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
         "Search file contents with ripgrep. \
          Input is JSON: {\"pattern\":\"text or regex\",\"path\":\"optional dir\",\"glob\":\"optional glob\"}. \

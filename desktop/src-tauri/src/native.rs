@@ -11,6 +11,17 @@ use std::{
 
 const MAX_SKILL_BYTES: usize = 256 * 1024;
 
+/// The shared cache used by Core and the desktop shell.
+fn cache_directory() -> Result<PathBuf, String> {
+    let root = std::env::var_os("LUMA_CACHE_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| dirs::cache_dir().map(|path| path.join("luma")))
+        .ok_or("Could not determine the Luma cache directory.")?;
+    fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    root.canonicalize().map_err(|error| error.to_string())
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct NotificationPreferences {
@@ -241,12 +252,38 @@ fn validate_skill(name: &str, content: &str) -> Result<(), String> {
 pub struct Skill {
     name: String,
     content: String,
+    source: String,
 }
 
 pub mod commands {
     use super::*;
     use tauri::{AppHandle, Manager};
     use tauri_plugin_dialog::DialogExt;
+
+    #[tauri::command]
+    pub fn get_cache_directory() -> Result<String, String> {
+        cache_directory().map(|path| path.to_string_lossy().into_owned())
+    }
+
+    #[tauri::command]
+    pub async fn list_cache_files() -> Result<Vec<crate::workspace::Node>, String> {
+        tauri::async_runtime::spawn_blocking(|| {
+            let root = cache_directory()?;
+            crate::workspace::tree(&root)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    #[tauri::command]
+    pub async fn read_cache_file(path: String) -> Result<String, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            let root = cache_directory()?;
+            crate::workspace::read_file(&root, &path)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
 
     #[tauri::command]
     pub fn get_notification_preferences() -> NotificationPreferences {
@@ -453,29 +490,53 @@ pub mod commands {
     }
 
     #[tauri::command]
-    pub async fn get_skills() -> Result<Vec<Skill>, String> {
-        tauri::async_runtime::spawn_blocking(|| {
-            let root = skill_root();
-            fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-            let mut skills = Vec::new();
-            for entry in fs::read_dir(root).map_err(|error| error.to_string())? {
-                let entry = entry.map_err(|error| error.to_string())?;
-                if !entry
-                    .file_type()
-                    .map_err(|error| error.to_string())?
-                    .is_dir()
-                {
-                    continue;
+    pub async fn get_skills(app: AppHandle) -> Result<Vec<Skill>, String> {
+        let resource_dir = app
+            .path()
+            .resource_dir()
+            .map_err(|error| error.to_string())?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let personal_root = skill_root();
+            let bundled_root = if cfg!(debug_assertions) {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../skills")
+            } else {
+                resource_dir.join("skills")
+            };
+            fs::create_dir_all(&personal_root).map_err(|error| error.to_string())?;
+            let mut skills = std::collections::BTreeMap::new();
+            for (root, source) in [(&bundled_root, "built-in"), (&personal_root, "personal")] {
+                let entries = match fs::read_dir(root) {
+                    Ok(entries) => entries,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error.to_string()),
+                };
+                for entry in entries {
+                    let entry = entry.map_err(|error| error.to_string())?;
+                    if !entry
+                        .file_type()
+                        .map_err(|error| error.to_string())?
+                        .is_dir()
+                    {
+                        continue;
+                    }
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if !valid_skill_name(&name) {
+                        continue;
+                    }
+                    let Ok(content) = fs::read_to_string(entry.path().join("SKILL.md")) else {
+                        continue;
+                    };
+                    skills.insert(
+                        name.clone(),
+                        Skill {
+                            name,
+                            content,
+                            source: source.into(),
+                        },
+                    );
                 }
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if !valid_skill_name(&name) {
-                    continue;
-                }
-                let content = fs::read_to_string(entry.path().join("SKILL.md")).unwrap_or_default();
-                skills.push(Skill { name, content });
             }
-            skills.sort_by(|left, right| left.name.cmp(&right.name));
-            Ok(skills)
+            Ok(skills.into_values().collect())
         })
         .await
         .map_err(|error| error.to_string())?
@@ -508,7 +569,11 @@ pub mod commands {
                 let _ = fs::remove_dir_all(directory);
                 return Err(error.to_string());
             }
-            Ok(Skill { name, content })
+            Ok(Skill {
+                name,
+                content,
+                source: "personal".into(),
+            })
         })
         .await
         .map_err(|error| error.to_string())?
@@ -528,7 +593,11 @@ pub mod commands {
                 format!("{content}\n")
             };
             fs::write(directory.join("SKILL.md"), &content).map_err(|error| error.to_string())?;
-            Ok(Skill { name, content })
+            Ok(Skill {
+                name,
+                content,
+                source: "personal".into(),
+            })
         })
         .await
         .map_err(|error| error.to_string())?

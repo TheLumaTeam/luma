@@ -203,6 +203,23 @@ impl DashboardServer {
                 put(api_set_event_trigger_enabled),
             )
             .route("/api/events", get(api_events))
+            .route("/api/notifications", get(api_notifications))
+            .route("/api/proposals", get(api_proposals))
+            .route("/api/proposals/{id}", post(api_resolve_proposal))
+            .route(
+                "/api/event-sources",
+                get(api_event_sources).post(api_create_event_source),
+            )
+            .route("/api/event-sources/{id}", delete(api_delete_event_source))
+            .route(
+                "/api/event-sources/{id}/enabled",
+                post(api_set_event_source_enabled),
+            )
+            .route("/api/notifications/read", post(api_read_notifications))
+            .route(
+                "/api/notifications/settings",
+                get(api_notification_settings).post(api_save_notification_settings),
+            )
             .route("/api/terminal", post(api_terminal))
             .layer(middleware::from_fn(restrict_browser_origins))
             .with_state(self.clone());
@@ -825,6 +842,38 @@ struct CreateEventTriggerRequest {
     prompt: String,
     event_type: String,
     cooldown_seconds: u64,
+    #[serde(default)]
+    source_id: Option<String>,
+    #[serde(default)]
+    path_filter: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateEventSourceRequest {
+    agent_id: String,
+    kind: crate::event_sources::SourceKind,
+    title: String,
+    #[serde(default)]
+    workspace: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProposalsQuery {
+    #[serde(default)]
+    agent_id: Option<String>,
+    #[serde(default)]
+    include_resolved: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct ResolveProposalRequest {
+    accept: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct EventSourcesQuery {
+    #[serde(default)]
+    agent_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1345,6 +1394,73 @@ async fn api_resolve_approval(
     Json(approval).into_response()
 }
 
+fn api_result<T: serde::Serialize>(result: anyhow::Result<T>) -> axum::response::Response {
+    match result {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                error: error.to_string(),
+            }),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct NotificationsQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    unread_only: bool,
+}
+
+#[derive(Deserialize)]
+struct ReadNotificationsRequest {
+    #[serde(default)]
+    ids: Option<Vec<String>>,
+}
+
+async fn api_notifications(
+    State(state): State<Arc<DashboardServer>>,
+    Query(query): Query<NotificationsQuery>,
+) -> impl IntoResponse {
+    api_result(
+        state
+            .runtime
+            .list_notifications(query.limit.unwrap_or(100), query.unread_only)
+            .map(|(notifications, unread)| {
+                serde_json::json!({ "notifications": notifications, "unread": unread })
+            }),
+    )
+}
+
+async fn api_read_notifications(
+    State(state): State<Arc<DashboardServer>>,
+    Json(request): Json<ReadNotificationsRequest>,
+) -> impl IntoResponse {
+    api_result(
+        state
+            .runtime
+            .mark_notifications_read(request.ids.as_deref())
+            .and_then(|changed| {
+                let (_, unread) = state.runtime.list_notifications(1, true)?;
+                Ok(serde_json::json!({ "changed": changed, "unread": unread }))
+            }),
+    )
+}
+
+async fn api_notification_settings(State(state): State<Arc<DashboardServer>>) -> impl IntoResponse {
+    api_result(state.runtime.notification_settings())
+}
+
+async fn api_save_notification_settings(
+    State(state): State<Arc<DashboardServer>>,
+    Json(settings): Json<crate::notifications::NotificationSettings>,
+) -> impl IntoResponse {
+    api_result(state.runtime.save_notification_settings(settings))
+}
+
 async fn api_memory(
     State(state): State<Arc<DashboardServer>>,
     Query(query): Query<MemoryQuery>,
@@ -1486,12 +1602,14 @@ async fn api_create_event_trigger(
     State(state): State<Arc<DashboardServer>>,
     Json(request): Json<CreateEventTriggerRequest>,
 ) -> impl IntoResponse {
-    match state.runtime.create_event_trigger(
+    match state.runtime.create_event_trigger_with(
         &request.agent_id,
         &request.title,
         &request.prompt,
         &request.event_type,
         request.cooldown_seconds,
+        request.source_id.as_deref(),
+        &request.path_filter,
     ) {
         Ok(trigger) => (StatusCode::CREATED, Json(trigger)).into_response(),
         Err(error) => (
@@ -1502,6 +1620,69 @@ async fn api_create_event_trigger(
         )
             .into_response(),
     }
+}
+
+async fn api_proposals(
+    State(state): State<Arc<DashboardServer>>,
+    Query(query): Query<ProposalsQuery>,
+) -> impl IntoResponse {
+    api_result(
+        state
+            .runtime
+            .list_proposals(query.agent_id.as_deref(), query.include_resolved, 200),
+    )
+}
+
+async fn api_resolve_proposal(
+    State(state): State<Arc<DashboardServer>>,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<ResolveProposalRequest>,
+) -> impl IntoResponse {
+    api_result(
+        state
+            .runtime
+            .resolve_proposal(&id, request.accept)
+            .map(|(proposal, task)| serde_json::json!({ "proposal": proposal, "task": task })),
+    )
+}
+
+async fn api_event_sources(
+    State(state): State<Arc<DashboardServer>>,
+    Query(query): Query<EventSourcesQuery>,
+) -> impl IntoResponse {
+    api_result(state.runtime.list_event_sources(query.agent_id.as_deref()))
+}
+
+async fn api_create_event_source(
+    State(state): State<Arc<DashboardServer>>,
+    Json(request): Json<CreateEventSourceRequest>,
+) -> impl IntoResponse {
+    api_result(state.runtime.create_event_source(
+        &request.agent_id,
+        request.kind,
+        &request.title,
+        request.workspace.as_deref(),
+    ))
+}
+
+async fn api_set_event_source_enabled(
+    State(state): State<Arc<DashboardServer>>,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<SetEventTriggerEnabledRequest>,
+) -> impl IntoResponse {
+    api_result(state.runtime.set_event_source_enabled(&id, request.enabled))
+}
+
+async fn api_delete_event_source(
+    State(state): State<Arc<DashboardServer>>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    api_result(
+        state
+            .runtime
+            .delete_event_source(&id)
+            .map(|deleted| serde_json::json!({ "deleted": deleted })),
+    )
 }
 
 async fn api_delete_event_trigger(
@@ -2258,5 +2439,82 @@ mod tests {
 
         let resolved = resolve_workspace_path(workspace.path(), "alias/file.txt").unwrap();
         assert_eq!(resolved, workspace.path().join("alias/file.txt"));
+    }
+
+    #[tokio::test]
+    async fn notification_history_and_settings_are_served_to_the_dashboard() {
+        use crate::notifications::{NewNotification, Priority};
+        use crate::runtime::{AgentConfiguration, AgentKind, RuntimeStore};
+
+        let runtime = RuntimeStore::open_in_memory_for_tests();
+        let agent = runtime
+            .create_agent(
+                "Ada",
+                None,
+                AgentKind::Teammates,
+                AgentConfiguration::default(),
+            )
+            .unwrap();
+        runtime
+            .record_notification(NewNotification {
+                agent_id: Some(&agent.id),
+                task_id: None,
+                kind: "question",
+                priority: Priority::High,
+                title: "Ada",
+                body: "Which branch?",
+                dedup_key: None,
+            })
+            .unwrap();
+        let (server, _commands) = super::DashboardServer::new(None, 8, runtime.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(server.run_listener(listener));
+        let client = reqwest::Client::new();
+        let base = format!("http://{address}/api/notifications");
+
+        let list: serde_json::Value = client
+            .get(&base)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(list["unread"], 1);
+        assert_eq!(list["notifications"][0]["body"], "Which branch?");
+
+        let read: serde_json::Value = client
+            .post(format!("{base}/read"))
+            .json(&serde_json::json!({ "ids": null }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            (read["changed"].as_u64(), read["unread"].as_u64()),
+            (Some(1), Some(0))
+        );
+
+        let bad = client
+            .post(format!("{base}/settings"))
+            .json(&serde_json::json!({ "quiet_start": "99:00" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), 400);
+        let saved: serde_json::Value = client
+            .post(format!("{base}/settings"))
+            .json(&serde_json::json!({ "quiet_hours_enabled": true, "system_fallback": false }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(saved["customized"], true);
+        assert!(!runtime.notification_settings().unwrap().system_fallback);
     }
 }

@@ -12,7 +12,8 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    sync::broadcast,
     time::sleep,
 };
 use tokio_util::sync::CancellationToken;
@@ -20,6 +21,13 @@ use tokio_util::sync::CancellationToken;
 use crate::{config, runtime::RuntimeStore, worker::RuntimeSupervisor};
 
 const HANDSHAKE: &[u8] = b"LUMA_GATEWAY\n";
+const STOP_COMMAND: &str = "LUMA_GATEWAY_STOP";
+/// Subscribes a desktop app to notifications. The gateway answers
+/// `NOTIFYING` and then sends one JSON notification per line.
+const NOTIFY_COMMAND: &str = "LUMA_GATEWAY_NOTIFY";
+
+/// Notifications for subscribed desktop apps, as JSON lines.
+type NotifierHub = broadcast::Sender<String>;
 
 pub async fn ensure_running() -> Result<()> {
     if is_running().await {
@@ -35,7 +43,15 @@ pub async fn ensure_running() -> Result<()> {
     }
 
     let executable = std::env::current_exe().context("locating the Luma core executable")?;
-    Command::new(executable)
+    let mut command = Command::new(executable);
+    // Its own process group keeps the gateway out of the terminal's job
+    // control: closing the terminal that started a client must not hang it up.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    command
         .arg("gateway")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -80,7 +96,26 @@ pub async fn run_command(args: &[String]) -> Result<()> {
             println!("Luma gateway restarted.");
             Ok(())
         }
-        _ => bail!("usage: luma-core gateway [status|start|stop|restart]"),
+        [command, action] if command == "autostart" => {
+            let status = match action.as_str() {
+                "on" => crate::autostart::enable()?,
+                "off" => crate::autostart::disable()?,
+                "status" => crate::autostart::status()?,
+                _ => bail!("usage: luma-core gateway autostart [on|off|status]"),
+            };
+            println!(
+                "{}",
+                if !status.supported {
+                    "unsupported"
+                } else if status.installed {
+                    "on"
+                } else {
+                    "off"
+                }
+            );
+            Ok(())
+        }
+        _ => bail!("usage: luma-core gateway [status|start|stop|restart|autostart on|off|status]"),
     }
 }
 
@@ -153,7 +188,8 @@ pub async fn run() -> Result<()> {
     return run_tcp().await;
 }
 
-async fn start_supervisor() -> Result<(CancellationToken, tokio::task::JoinHandle<()>)> {
+async fn start_supervisor() -> Result<(CancellationToken, tokio::task::JoinHandle<()>, NotifierHub)>
+{
     let store = RuntimeStore::open_default()?;
     let recovered = store.recover_after_restart()?;
     if !recovered.is_empty() {
@@ -165,7 +201,148 @@ async fn start_supervisor() -> Result<(CancellationToken, tokio::task::JoinHandl
     let shutdown = CancellationToken::new();
     let supervisor = RuntimeSupervisor::new(store);
     let task = tokio::spawn(supervisor.run(shutdown.clone()));
-    Ok((shutdown, task))
+    let (hub, _) = broadcast::channel(64);
+    tokio::spawn(deliver_notifications(
+        RuntimeStore::open_default()?,
+        hub.clone(),
+        shutdown.clone(),
+    ));
+    tokio::spawn(crate::event_source_runner::run(
+        RuntimeStore::open_default()?,
+        shutdown.clone(),
+    ));
+    Ok((shutdown, task, hub))
+}
+
+/// Hand each pending notification to one deliverer: a subscribed desktop
+/// app if there is one, otherwise the system fallback when it is enabled.
+/// Claiming first means two deliverers can never show the same one.
+fn deliver_pending(
+    store: &RuntimeStore,
+    desktop_subscribed: bool,
+    send_to_desktop: impl Fn(&crate::notifications::NotificationRecord),
+    show_with_system: impl Fn(&crate::notifications::NotificationRecord),
+) -> Result<usize> {
+    let pending = store.pending_notifications(crate::runtime::now())?;
+    if pending.is_empty() {
+        return Ok(0);
+    }
+    let fallback = store.notification_settings()?.system_fallback;
+    let mut delivered = 0;
+    for notification in pending {
+        if desktop_subscribed {
+            if store.claim_notification(&notification.id, "desktop")? {
+                send_to_desktop(&notification);
+                delivered += 1;
+            }
+        } else if fallback && store.claim_notification(&notification.id, "system")? {
+            show_with_system(&notification);
+            delivered += 1;
+        }
+        // Otherwise it waits for a desktop app until it expires.
+    }
+    Ok(delivered)
+}
+
+async fn deliver_notifications(store: RuntimeStore, hub: NotifierHub, shutdown: CancellationToken) {
+    let mut interval = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        tokio::select! {
+            _ = shutdown.cancelled() => break,
+            _ = interval.tick() => {
+                let result = deliver_pending(
+                    &store,
+                    hub.receiver_count() > 0,
+                    |notification| {
+                        if let Ok(line) = serde_json::to_string(notification) {
+                            let _ = hub.send(line);
+                        }
+                    },
+                    |notification| {
+                        let notification = notification.clone();
+                        tokio::task::spawn_blocking(move || {
+                            if let Err(error) = crate::notifications::show_with_system(&notification) {
+                                tracing::warn!(%error, "could not show a system notification");
+                            }
+                        });
+                    },
+                );
+                if let Err(error) = result {
+                    tracing::warn!(%error, "notification delivery failed");
+                }
+            }
+        }
+    }
+}
+
+/// Read one command line (at most 160 bytes) from a control connection.
+async fn read_command<S: AsyncRead + Unpin>(stream: &mut S) -> Option<String> {
+    let mut line = Vec::new();
+    let mut byte = [0; 1];
+    let read = async {
+        while line.len() < 160 {
+            match stream.read(&mut byte).await {
+                Ok(1) if byte[0] == b'\n' => return Some(()),
+                Ok(1) => line.push(byte[0]),
+                _ => return None,
+            }
+        }
+        None
+    };
+    tokio::time::timeout(Duration::from_secs(2), read)
+        .await
+        .ok()
+        .flatten()?;
+    String::from_utf8(line).ok()
+}
+
+/// Serve one control connection. Unix sockets are owner-only, so they need
+/// no token; the Windows TCP port requires `token`.
+async fn serve_control<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    shutdown: CancellationToken,
+    hub: NotifierHub,
+    token: Option<String>,
+) {
+    if stream.write_all(HANDSHAKE).await.is_err() {
+        return;
+    }
+    let Some(command) = read_command(&mut stream).await else {
+        return;
+    };
+    let (verb, given) = command
+        .split_once(' ')
+        .map_or((command.as_str(), None), |(verb, rest)| (verb, Some(rest)));
+    if token.is_some() && given != token.as_deref() {
+        return;
+    }
+    if verb == STOP_COMMAND {
+        let _ = stream.write_all(b"STOPPING\n").await;
+        shutdown.cancel();
+    } else if verb == NOTIFY_COMMAND {
+        let mut notifications = hub.subscribe();
+        if stream.write_all(b"NOTIFYING\n").await.is_err() {
+            return;
+        }
+        let mut probe = [0; 1];
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => break,
+                closed = stream.read(&mut probe) => {
+                    if !matches!(closed, Ok(length) if length > 0) { break; }
+                }
+                received = notifications.recv() => match received {
+                    Ok(line) => {
+                        if stream.write_all(format!("{line}\n").as_bytes()).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+            }
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -202,7 +379,9 @@ async fn send_stop_request() -> Result<()> {
     let mut stream = UnixStream::connect(socket_path())
         .await
         .context("connecting to the Luma gateway control socket")?;
-    stream.write_all(b"LUMA_GATEWAY_STOP\n").await?;
+    stream
+        .write_all(format!("{STOP_COMMAND}\n").as_bytes())
+        .await?;
     stream.flush().await?;
     let mut handshake = vec![0; HANDSHAKE.len()];
     tokio::time::timeout(Duration::from_secs(2), stream.read_exact(&mut handshake))
@@ -255,30 +434,25 @@ async fn run_unix() -> Result<()> {
     if socket.exists() {
         fs::remove_file(&socket).context("removing stale gateway socket")?;
     }
-    let (shutdown, supervisor) = start_supervisor().await?;
+    let (shutdown, supervisor, hub) = start_supervisor().await?;
     let listener = UnixListener::bind(&socket).context("binding the local gateway socket")?;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
     tracing::info!(socket = %socket.display(), "Luma gateway ready");
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
+    // A hangup comes from a closed terminal, not from the user: the gateway
+    // outlives its clients, so it is ignored rather than ending queued work.
+    let mut hangup = signal(SignalKind::hangup())?;
     loop {
         tokio::select! {
             _ = shutdown.cancelled() => break,
             _ = terminate.recv() => break,
             _ = interrupt.recv() => break,
+            _ = hangup.recv() => tracing::info!("gateway ignored a hangup signal"),
             accepted = listener.accept() => {
                 match accepted {
-                    Ok((mut stream, _)) => {
-                        let shutdown = shutdown.clone();
-                        tokio::spawn(async move {
-                            if stream.write_all(HANDSHAKE).await.is_err() { return; }
-                            let mut command = [0; 64];
-                            let read = tokio::time::timeout(Duration::from_millis(250), stream.read(&mut command)).await;
-                            if matches!(read, Ok(Ok(length)) if &command[..length] == b"LUMA_GATEWAY_STOP\n") {
-                                let _ = stream.write_all(b"STOPPING\n").await;
-                                shutdown.cancel();
-                            }
-                        });
+                    Ok((stream, _)) => {
+                        tokio::spawn(serve_control(stream, shutdown.clone(), hub.clone(), None));
                     }
                     Err(error) => tracing::warn!(%error, "gateway health-check connection failed"),
                 }
@@ -355,7 +529,7 @@ async fn send_stop_request() -> Result<()> {
         .await
         .context("connecting to the Luma gateway control port")?;
     stream
-        .write_all(format!("LUMA_GATEWAY_STOP {token}\n").as_bytes())
+        .write_all(format!("{STOP_COMMAND} {token}\n").as_bytes())
         .await?;
     stream.flush().await?;
     let mut handshake = vec![0; HANDSHAKE.len()];
@@ -386,26 +560,15 @@ async fn run_tcp() -> Result<()> {
     // Claim the singleton endpoint before starting the supervisor. Otherwise
     // two simultaneous launches can both begin consuming queued tasks before
     // one of them loses the bind race.
-    let (shutdown, supervisor) = start_supervisor().await?;
+    let (shutdown, supervisor, hub) = start_supervisor().await?;
     tracing::info!(port = GATEWAY_PORT, "Luma gateway ready");
     loop {
         tokio::select! {
             _ = shutdown.cancelled() => break,
             _ = signal::ctrl_c() => break,
             accepted = listener.accept() => {
-                if let Ok((mut stream, _)) = accepted {
-                    let shutdown = shutdown.clone();
-                    let token = token.clone();
-                    tokio::spawn(async move {
-                        if stream.write_all(HANDSHAKE).await.is_err() { return; }
-                        let expected = format!("LUMA_GATEWAY_STOP {token}\n");
-                        let mut command = vec![0; expected.len()];
-                        let read = tokio::time::timeout(Duration::from_secs(2), stream.read_exact(&mut command)).await;
-                        if matches!(read, Ok(Ok(_)) if command == expected.as_bytes()) {
-                            let _ = stream.write_all(b"STOPPING\n").await;
-                            shutdown.cancel();
-                        }
-                    });
+                if let Ok((stream, _)) = accepted {
+                    tokio::spawn(serve_control(stream, shutdown.clone(), hub.clone(), Some(token.clone())));
                 }
             }
         }
@@ -413,4 +576,158 @@ async fn run_tcp() -> Result<()> {
     shutdown.cancel();
     let _ = supervisor.await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notifications::{NewNotification, NotificationSettings, Priority};
+    use crate::runtime::{AgentConfiguration, AgentKind};
+    use std::cell::RefCell;
+
+    fn store_with_pending(count: usize) -> RuntimeStore {
+        let store = RuntimeStore::open_in_memory_for_tests();
+        let agent = store
+            .create_agent(
+                "Ada",
+                None,
+                AgentKind::Teammates,
+                AgentConfiguration::default(),
+            )
+            .unwrap();
+        for _ in 0..count {
+            store
+                .record_notification(NewNotification {
+                    agent_id: Some(&agent.id),
+                    task_id: None,
+                    kind: "message",
+                    priority: Priority::Normal,
+                    title: "Ada",
+                    body: "Done",
+                    dedup_key: None,
+                })
+                .unwrap();
+        }
+        store
+    }
+
+    #[test]
+    fn a_subscribed_desktop_gets_each_notification_once() {
+        let store = store_with_pending(2);
+        let desktop = RefCell::new(0);
+        let system = RefCell::new(0);
+        let delivered = deliver_pending(
+            &store,
+            true,
+            |_| *desktop.borrow_mut() += 1,
+            |_| *system.borrow_mut() += 1,
+        )
+        .unwrap();
+        assert_eq!((delivered, *desktop.borrow(), *system.borrow()), (2, 2, 0));
+        // Already claimed: a second pass delivers nothing.
+        assert_eq!(
+            deliver_pending(&store, true, |_| panic!("again"), |_| panic!("again")).unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn without_a_desktop_the_system_fallback_shows_them_unless_disabled() {
+        let store = store_with_pending(1);
+        let system = RefCell::new(0);
+        deliver_pending(
+            &store,
+            false,
+            |_| panic!("no desktop"),
+            |_| *system.borrow_mut() += 1,
+        )
+        .unwrap();
+        assert_eq!(*system.borrow(), 1);
+
+        let store = store_with_pending(1);
+        store
+            .save_notification_settings(NotificationSettings {
+                system_fallback: false,
+                ..NotificationSettings::default()
+            })
+            .unwrap();
+        deliver_pending(
+            &store,
+            false,
+            |_| panic!("no desktop"),
+            |_| panic!("disabled"),
+        )
+        .unwrap();
+        // It waits for a desktop app instead.
+        let desktop = RefCell::new(0);
+        deliver_pending(
+            &store,
+            true,
+            |_| *desktop.borrow_mut() += 1,
+            |_| panic!("desktop is here"),
+        )
+        .unwrap();
+        assert_eq!(*desktop.borrow(), 1);
+    }
+
+    #[tokio::test]
+    async fn notify_subscribers_receive_json_lines_and_stop_needs_the_token() {
+        let (hub, _) = broadcast::channel(8);
+        let shutdown = CancellationToken::new();
+        let (client, server) = tokio::io::duplex(1024);
+        let serving = tokio::spawn(serve_control(server, shutdown.clone(), hub.clone(), None));
+        let (mut reader, mut writer) = tokio::io::split(client);
+        let mut handshake = vec![0; HANDSHAKE.len()];
+        reader.read_exact(&mut handshake).await.unwrap();
+        assert_eq!(handshake, HANDSHAKE);
+        writer
+            .write_all(format!("{NOTIFY_COMMAND}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut ready = [0; 10];
+        reader.read_exact(&mut ready).await.unwrap();
+        assert_eq!(&ready, b"NOTIFYING\n");
+        while hub.receiver_count() == 0 {
+            tokio::task::yield_now().await;
+        }
+        hub.send("{\"id\":\"n1\"}".into()).unwrap();
+        let mut line = vec![0; 12];
+        reader.read_exact(&mut line).await.unwrap();
+        assert_eq!(line, b"{\"id\":\"n1\"}\n");
+        drop(writer);
+        drop(reader);
+        serving.await.unwrap();
+
+        // With a token required, a stop without it is ignored.
+        let (client, server) = tokio::io::duplex(1024);
+        let serving = tokio::spawn(serve_control(
+            server,
+            shutdown.clone(),
+            hub.clone(),
+            Some("secret".into()),
+        ));
+        let (mut reader, mut writer) = tokio::io::split(client);
+        reader.read_exact(&mut handshake).await.unwrap();
+        writer
+            .write_all(format!("{STOP_COMMAND} wrong\n").as_bytes())
+            .await
+            .unwrap();
+        serving.await.unwrap();
+        assert!(!shutdown.is_cancelled());
+        let (client, server) = tokio::io::duplex(1024);
+        let serving = tokio::spawn(serve_control(
+            server,
+            shutdown.clone(),
+            hub,
+            Some("secret".into()),
+        ));
+        let (mut reader, mut writer) = tokio::io::split(client);
+        reader.read_exact(&mut handshake).await.unwrap();
+        writer
+            .write_all(format!("{STOP_COMMAND} secret\n").as_bytes())
+            .await
+            .unwrap();
+        serving.await.unwrap();
+        assert!(shutdown.is_cancelled());
+    }
 }

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 pub mod browser;
 pub mod browser_session;
+pub mod cache;
 pub mod code_intelligence;
 pub mod delegation;
 pub mod developer;
@@ -12,7 +13,9 @@ pub mod github;
 pub mod memory;
 pub mod notify;
 pub mod observability;
+pub mod pages;
 pub mod profile;
+pub mod proposals;
 pub mod routines;
 pub mod scheduling;
 pub mod shell;
@@ -25,6 +28,10 @@ struct AskQuestion;
 impl Tool for AskQuestion {
     fn name(&self) -> &str {
         "ask_question"
+    }
+
+    fn is_builtin(&self) -> bool {
+        true
     }
     fn description(&self) -> &str {
         "Ask the user for missing information and wait for their answer. Use the ReAct tool action envelope with name `ask_question` and input JSON {\"prompt\":\"question\",\"choices\":[\"optional choice\"]}. This displays an interactive question in Luma; do not print the JSON to the user. Write choices that fit the situation; the user can always type their own answer instead, so never add an \"Other\" choice. This is an interactive control-flow action, not an approval."
@@ -41,6 +48,7 @@ impl Tool for AskQuestion {
 /// Keep registration in one place so Code and Teammates cannot silently gain
 /// different capabilities.
 pub fn default_registry() -> ToolRegistry {
+    use cache::{CacheCreateDirectory, CacheDelete, CacheList, CacheRead, CacheWrite};
     use code_intelligence::{AnalyzeCodebase, FindReferences, FindSymbols};
     use developer::{
         CountLines, FileMetadata, FindTodos, GitBlame, GitBranches, GitLog, GitShow, InspectProject,
@@ -51,6 +59,7 @@ pub fn default_registry() -> ToolRegistry {
     };
     use git::{GitChanges, GitDiff, GitRevert, GitStage, GitStatus, GitUnstage};
     use observability::{AgentEvaluation, ExecutionMetrics};
+    use pages::{DeletePage, ListPages, ReadPage, SavePage};
     use shell::RunCommand;
     use skills::{ListSkills, LoadSkill, ProposeSkill};
     use titlebar::SetTitlebarStatus;
@@ -87,6 +96,15 @@ pub fn default_registry() -> ToolRegistry {
     tools.register(AgentEvaluation::default());
     tools.register(SetTitlebarStatus);
     tools.register(AskQuestion);
+    tools.register(CacheList);
+    tools.register(CacheRead);
+    tools.register(CacheWrite);
+    tools.register(CacheDelete);
+    tools.register(CacheCreateDirectory);
+    tools.register(ListPages);
+    tools.register(ReadPage);
+    tools.register(SavePage);
+    tools.register(DeletePage);
     tools
 }
 
@@ -134,6 +152,47 @@ pub trait Tool: Send + Sync {
     /// Whether the tool's execution may access the public network.
     fn requires_network(&self) -> bool {
         false
+    }
+
+    /// Whether the tool only touches Luma-owned state (memory, messages, the
+    /// application cache, Pages) and validates its own paths. Such tools run
+    /// without an approval prompt unless the permission profile denies them,
+    /// and workspace path checks do not apply to their inputs.
+    fn is_luma_scoped(&self) -> bool {
+        false
+    }
+
+    /// Whether the tool is a core Luma capability that stays available when a
+    /// Teammate restricts its tool selection. Permission policy still applies.
+    fn is_builtin(&self) -> bool {
+        false
+    }
+}
+
+/// What a tool can touch, as declared by the tool itself. Permission
+/// decisions, path validation and tool-selection rules read these traits
+/// instead of keeping their own lists of tool names. An unknown tool gets the
+/// most cautious answer: mutating, local, not Luma-scoped.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ToolCapabilities {
+    pub read_only: bool,
+    pub requires_network: bool,
+    pub luma_scoped: bool,
+    pub builtin: bool,
+}
+
+impl ToolCapabilities {
+    pub fn of(tool: &dyn Tool) -> Self {
+        Self {
+            read_only: tool.is_read_only(),
+            requires_network: tool.requires_network(),
+            luma_scoped: tool.is_luma_scoped(),
+            builtin: tool.is_builtin(),
+        }
+    }
+
+    pub fn mutating(&self) -> bool {
+        !self.read_only
     }
 }
 
@@ -183,37 +242,25 @@ impl ToolRegistry {
         tool.execute(input)
     }
 
-    pub fn is_read_only(&self, name: &str) -> bool {
-        self.tools.get(name).is_some_and(|tool| {
-            tool.is_read_only()
-                || matches!(
-                    name,
-                    "read_file"
-                        | "list_directory"
-                        | "search_files"
-                        | "git_status"
-                        | "git_diff"
-                        | "find_symbols"
-                        | "find_references"
-                        | "git_log"
-                        | "git_show"
-                        | "git_blame"
-                        | "git_branches"
-                        | "file_metadata"
-                        | "find_todos"
-                        | "count_lines"
-                        | "inspect_project"
-                        | "list_skills"
-                        | "load_skill"
-                        | "recall_memory"
-                )
-        })
-    }
-
-    pub fn requires_network(&self, name: &str) -> bool {
+    /// The capabilities a registered tool declares. Unknown tools get the
+    /// cautious default (mutating, local, not Luma-scoped).
+    pub fn capabilities(&self, name: &str) -> ToolCapabilities {
         self.tools
             .get(name)
-            .is_some_and(|tool| tool.requires_network())
+            .map(|tool| ToolCapabilities::of(tool.as_ref()))
+            .unwrap_or_default()
+    }
+
+    pub fn is_read_only(&self, name: &str) -> bool {
+        self.capabilities(name).read_only
+    }
+
+    /// Names of registered tools that declare themselves built in.
+    pub fn builtin_names(&self) -> Vec<String> {
+        self.names()
+            .into_iter()
+            .filter(|name| self.capabilities(name).builtin)
+            .collect()
     }
 
     pub fn names(&self) -> Vec<String> {
@@ -250,6 +297,55 @@ mod tests {
     use super::{default_registry, teammate_registry};
 
     #[test]
+    fn tools_declare_the_capabilities_permission_policy_relies_on() {
+        let registry = teammate_registry();
+        for name in [
+            "read_file",
+            "list_directory",
+            "search_files",
+            "git_status",
+            "git_diff",
+            "find_symbols",
+            "find_references",
+            "git_log",
+            "git_show",
+            "git_blame",
+            "git_branches",
+            "file_metadata",
+            "find_todos",
+            "count_lines",
+            "inspect_project",
+            "list_skills",
+            "load_skill",
+        ] {
+            let capabilities = registry.capabilities(name);
+            assert!(capabilities.read_only, "{name} should be read-only");
+            assert!(!capabilities.luma_scoped, "{name} reads the workspace");
+        }
+        for name in ["run_command", "write_file", "patch_file", "git_stage"] {
+            assert!(registry.capabilities(name).mutating(), "{name}");
+        }
+        for name in [
+            "web_search",
+            "fetch_url",
+            "http_request",
+            "browser_automate",
+        ] {
+            assert!(registry.capabilities(name).requires_network, "{name}");
+        }
+        for name in ["cache_write", "save_page", "delete_page", "list_pages"] {
+            assert!(registry.capabilities(name).luma_scoped, "{name}");
+        }
+        // Unknown tools (unregistered MCP or plugin names) get the most
+        // cautious answer.
+        assert_eq!(
+            registry.capabilities("mcp__unknown__tool"),
+            super::ToolCapabilities::default()
+        );
+        assert!(registry.capabilities("mcp__unknown__tool").mutating());
+    }
+
+    #[test]
     fn teammates_keep_every_code_tool_and_add_personal_agent_network_tools() {
         let code = default_registry();
         let teammates = teammate_registry();
@@ -258,6 +354,23 @@ mod tests {
 
         assert!(code_tools.iter().all(|name| teammate_tools.contains(name)));
         assert!(code_tools.iter().any(|name| name == "ask_question"));
+        for name in [
+            "cache_list",
+            "cache_read",
+            "cache_write",
+            "cache_delete",
+            "cache_create_directory",
+            "list_pages",
+            "read_page",
+            "save_page",
+            "delete_page",
+        ] {
+            assert!(code_tools.iter().any(|tool| tool == name), "missing {name}");
+            assert!(
+                teammate_tools.iter().any(|tool| tool == name),
+                "missing {name}"
+            );
+        }
         assert!(code_tools.iter().any(|name| name == "set_titlebar_status"));
         assert!(teammate_tools.iter().any(|name| name == "ask_question"));
         assert!(
@@ -294,9 +407,12 @@ mod tests {
             "github_list_workflow_runs",
         ] {
             assert!(teammates.is_read_only(name), "{name} should be read-only");
-            assert!(teammates.requires_network(name), "{name} needs network");
+            assert!(
+                teammates.capabilities(name).requires_network,
+                "{name} needs network"
+            );
         }
-        assert!(teammates.requires_network("browser_automate"));
+        assert!(teammates.capabilities("browser_automate").requires_network);
         assert!(!teammates.is_read_only("browser_automate"));
         for name in [
             "github_create_issue",
@@ -307,7 +423,10 @@ mod tests {
                 !teammates.is_read_only(name),
                 "{name} must require approval"
             );
-            assert!(teammates.requires_network(name), "{name} needs network");
+            assert!(
+                teammates.capabilities(name).requires_network,
+                "{name} needs network"
+            );
         }
     }
 

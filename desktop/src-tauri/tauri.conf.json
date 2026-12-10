@@ -20,7 +20,8 @@
     "active": true,
     "targets": "all",
     "resources": {
-      "../../target/release/luma-core": "luma-core"
+      "../../target/release/luma-core": "luma-core",
+      "../../skills": "skills"
     },
     "icon": ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"]
   }

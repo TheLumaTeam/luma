@@ -22,12 +22,19 @@ const NEVER_TOUCHES_WORKSPACE: &[&str] = &[
     "add_team_member",
     "add_task_dependency",
     "create_monitor",
+    "stop_monitor",
+    "propose_action",
     "delegate_task",
     "learn_workflow",
     "http_request",
     "create_issue",
     "comment_on_issue",
     "create_pull_request",
+    "cache_write",
+    "cache_delete",
+    "cache_create_directory",
+    "save_page",
+    "delete_page",
 ];
 
 pub fn needs_workspace_lease(tool: &str, read_only: bool) -> bool {

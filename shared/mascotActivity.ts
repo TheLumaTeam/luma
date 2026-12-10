@@ -15,7 +15,7 @@ export type MascotActivity =
   | "done";
 
 const TOOLS: Partial<Record<MascotActivity, readonly string[]>> = {
-  planning: ["save_memory", "schedule_task", "cancel_scheduled_task", "add_task_dependency", "create_monitor", "learn_workflow", "propose_skill", "set_my_role", "evaluate_agent"],
+  planning: ["save_memory", "schedule_task", "cancel_scheduled_task", "add_task_dependency", "create_monitor", "stop_monitor", "propose_action", "learn_workflow", "propose_skill", "set_my_role", "evaluate_agent"],
   reading: ["read_file", "list_directory", "analyze_codebase", "inspect_project", "file_metadata", "count_lines", "recall_memory", "list_skills", "load_skill", "list_routines", "load_routine", "list_scheduled_tasks", "execution_metrics", "git_status", "git_diff", "git_changes", "git_log", "git_show", "git_blame", "git_branches", "github_get_repository", "github_get_pull_request", "github_get_pull_request_files", "github_list_issues", "github_list_pull_requests", "github_list_pull_request_reviews", "github_list_workflow_runs"],
   searching: ["web_search", "fetch_url", "http_request", "browser_automate", "search_files", "find_files", "find_symbols", "find_references", "find_todos"],
   talking: ["message_user", "message_teammate", "delegate_task", "get_delegated_task", "list_delegated_tasks", "list_teammates", "list_teams", "create_team", "add_team_member"],

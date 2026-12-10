@@ -33,7 +33,7 @@ const config: ForgeConfig = {
     appBundleId: "com.thelumateam.luma",
     // Electron Packager selects the platform-specific file from this base.
     icon: appIconPath,
-    extraResource: [coreBinaryPath],
+    extraResource: [coreBinaryPath, path.join(repositoryRoot, "skills")],
     // The Forge Vite plugin normally packages only `.vite` and package.json.
     // node-pty is deliberately external in the main-process bundle, so keep
     // its runtime package (and its declared dependency) in the app archive.

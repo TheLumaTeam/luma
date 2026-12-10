@@ -109,6 +109,14 @@ impl Tool for SaveMemory {
         "save_memory"
     }
 
+    fn is_luma_scoped(&self) -> bool {
+        true
+    }
+
+    fn is_builtin(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
         "Save a durable fact, user preference, project decision, or useful lesson for this teammate to remember across future tasks. Do not save temporary task state, secrets, credentials, or sensitive personal information. Input JSON: {\"content\":\"...\",\"core\":false}. Set core to true only for things you must always know: the user's name, standing preferences and standing rules. Saves to this teammate's private memory."
     }
@@ -157,6 +165,14 @@ impl Tool for SaveMemory {
 impl Tool for RecallMemory {
     fn name(&self) -> &str {
         "recall_memory"
+    }
+
+    fn is_luma_scoped(&self) -> bool {
+        true
+    }
+
+    fn is_builtin(&self) -> bool {
+        true
     }
 
     fn description(&self) -> &str {

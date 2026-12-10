@@ -17,6 +17,10 @@ impl Tool for ReadFile {
         "read_file"
     }
 
+    fn is_read_only(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
         "Read a file. Supports optional line ranges like file.rs:10-50. \
          For large files, the first 120 lines are returned with a note \

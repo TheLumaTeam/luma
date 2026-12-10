@@ -6,6 +6,9 @@ import {
   parseServerEvent,
   type AgentConfiguration,
   type ClientMessage,
+  type NotificationSettings,
+  type EventSourceKind,
+  type VoiceConfig,
   type ServerEvent,
 } from "../../../shared/protocol";
 
@@ -22,7 +25,7 @@ function defaultAgentConfiguration(workspace: string): AgentConfiguration {
     system_prompt: "", specialization: null, mascot: "auto", use_global_context: true, provider: null, model: null, endpoint: null, workspace,
     skills: [],
     allowed_workspaces: [workspace], enabled_tools: [],
-    permissions: { allowed_tools: ["read_file", "list_directory", "search_files", "find_files", "git_status", "git_diff", "git_changes", "find_symbols", "find_references", "git_log", "git_show", "git_blame", "git_branches", "file_metadata", "find_todos", "count_lines", "inspect_project", "list_skills", "load_skill"], denied_tools: [], auto_approve_read_only: true, require_approval_for_mutations: true, allow_network: false },
+    permissions: { allowed_tools: ["read_file", "list_directory", "search_files", "find_files", "git_status", "git_diff", "git_changes", "find_symbols", "find_references", "git_log", "git_show", "git_blame", "git_branches", "file_metadata", "find_todos", "count_lines", "inspect_project", "list_skills", "load_skill", "cache_list", "cache_read", "cache_write", "cache_delete", "cache_create_directory", "list_pages", "read_page", "save_page", "delete_page"], denied_tools: [], auto_approve_read_only: true, require_approval_for_mutations: true, allow_network: false },
     max_concurrent_tasks: 1, recover_interrupted_tasks: false,
   };
 }
@@ -113,6 +116,15 @@ export function createProtocolMethods({ call, subscribe, workspacePath }: Protoc
       return (await ask("runtime_events", { type: "events_since", data: { request_id, sequence: after, limit: 1000, agent_id: agentId } })).events;
     },
     getUsageSummary: async (agentId: string) => (await ask("usage_summary", { type: "usage_summary", data: { request_id, agent_id: agentId } })).summary,
+    getNotifications: async (limit = 100, unreadOnly = false) => {
+      const reply = await ask("notifications", { type: "notifications_list", data: { request_id, limit, unread_only: unreadOnly } });
+      return { notifications: reply.notifications, unread: reply.unread };
+    },
+    markNotificationsRead: async (ids: string[] | null) => (await ask("notifications_marked", { type: "notifications_mark_read", data: { request_id, ids } })).unread,
+    getNotificationSettings: async () => (await ask("notification_settings", { type: "notification_settings_get", data: { request_id } })).settings,
+    saveNotificationSettings: async (settings: NotificationSettings) => (await ask("notification_settings", { type: "notification_settings_save", data: { request_id, settings } })).settings,
+    getGatewayAutostart: async () => (await ask("gateway_autostart", { type: "gateway_autostart", data: { request_id, enabled: null } })).status,
+    setGatewayAutostart: async (enabled: boolean) => (await ask("gateway_autostart", { type: "gateway_autostart", data: { request_id, enabled } })).status,
     subscribeRuntime: async () => { await ask("runtime_subscribed", { type: "runtime_subscribe", data: { request_id } }); },
     setLeadCheckIn: (agentId: string | null) => schedules({ type: "check_in_set", data: { request_id, agent_id: agentId } }),
 
@@ -158,7 +170,19 @@ export function createProtocolMethods({ call, subscribe, workspacePath }: Protoc
     setScheduleEnabled: async (id: string, enabled: boolean) => (await ask("schedule_saved", { type: "schedule_set_enabled", data: { request_id, id, enabled } })).schedule,
 
     getEventTriggers: async (agentId?: string) => (await ask("event_triggers", { type: "event_triggers_list", data: { request_id, agent_id: agentId ?? null } })).triggers,
-    createEventTrigger: async (input: any) => (await ask("event_trigger_saved", { type: "event_trigger_create", data: { request_id, agent_id: input.agentId, title: input.title, prompt: input.prompt, event_type: input.eventType, cooldown_seconds: input.cooldownSeconds } })).trigger,
+    createEventTrigger: async (input: any) => (await ask("event_trigger_saved", { type: "event_trigger_create", data: { request_id, agent_id: input.agentId, title: input.title, prompt: input.prompt, event_type: input.eventType, cooldown_seconds: input.cooldownSeconds, source_id: input.sourceId ?? null, path_filter: input.pathFilter ?? [] } })).trigger,
+    getEventSources: async (agentId?: string) => (await ask("event_sources", { type: "event_sources_list", data: { request_id, agent_id: agentId ?? null } })).sources,
+    createEventSource: async (input: { agentId: string; kind: EventSourceKind; title: string; workspace?: string | null }) => {
+      const reply = await ask("event_source_saved", { type: "event_source_create", data: { request_id, agent_id: input.agentId, kind: input.kind, title: input.title, workspace: input.workspace ?? null } });
+      return { source: reply.source, token: reply.token };
+    },
+    setEventSourceEnabled: async (id: string, enabled: boolean) => (await ask("event_source_saved", { type: "event_source_set_enabled", data: { request_id, id, enabled } })).source,
+    getProposals: async (includeResolved = false) => (await ask("proposals", { type: "proposals_list", data: { request_id, agent_id: null, include_resolved: includeResolved } })).proposals,
+    resolveProposal: async (id: string, accept: boolean) => {
+      const reply = await ask("proposal_resolved", { type: "proposal_resolve", data: { request_id, id, accept } });
+      return { proposal: reply.proposal, task: reply.task };
+    },
+    deleteEventSource: async (id: string) => (await ask("event_source_deleted", { type: "event_source_delete", data: { request_id, id } })).deleted,
     deleteEventTrigger: async (id: string) => (await ask("event_trigger_deleted", { type: "event_trigger_delete", data: { request_id, id } })).deleted,
     setEventTriggerEnabled: async (id: string, enabled: boolean) => (await ask("event_trigger_saved", { type: "event_trigger_set_enabled", data: { request_id, id, enabled } })).trigger,
 
@@ -183,6 +207,29 @@ export function createProtocolMethods({ call, subscribe, workspacePath }: Protoc
       await ask("model_changed", { type: "set_session_model", data: { request_id, model: { provider, endpoint, name, api_key } } });
       return { ok: true };
     },
+
+    getVoiceConfig: async () => (await ask("voice_config", { type: "voice_config", data: { request_id } })).config,
+    saveVoiceConfig: async (config: VoiceConfig) => (await ask("voice_config", { type: "voice_save_config", data: { request_id, config } })).config,
+    getVoiceDevices: async (kind: "input" | "output") => (await ask("voice_devices", { type: "voice_devices", data: { request_id, kind } })).devices,
+    getVoiceCatalog: async () => {
+      const reply = await ask("voice_catalog", { type: "voice_catalog", data: { request_id } });
+      return { sttModels: reply.stt_models, ttsVoices: reply.tts_voices };
+    },
+    transcribeVoice: async (audio: string, model: string | null, language: string | null) =>
+      (await ask("voice_transcription", { type: "voice_transcribe", data: { request_id, audio, model, language } })).transcription,
+    synthesizeVoice: async (text: string, voice: string | null, output?: string | null) =>
+      (await ask("voice_synthesized", { type: "voice_synthesize", data: { request_id, text, voice, output: output ?? null } })).path,
+    getVoiceDownloads: async () => (await ask("voice_downloads", { type: "voice_downloads", data: { request_id } })).items,
+    startVoiceDownload: async (id: string) => { await ask("voice_download_started", { type: "voice_download_start", data: { request_id, id } }); },
+    cancelVoiceDownload: (id: string) => send({ type: "voice_download_cancel", data: { request_id, id } }),
+    startVoiceSession: async (config?: VoiceConfig | null, agent?: string | null) =>
+      (await ask("voice_session_started", { type: "voice_session_start", data: { request_id, config: config ?? null, agent: agent ?? null } })).session,
+    stopVoiceSession: async (session: string) => {
+      await ask("voice_session_stopped", { type: "voice_session_stop", data: { request_id, session } });
+      return { ok: true };
+    },
+    muteVoiceSession: (session: string, muted: boolean) => send({ type: "voice_session_mute", data: { request_id, session, muted } }),
+    interruptVoiceSession: (session: string) => send({ type: "voice_session_interrupt", data: { request_id, session } }),
   };
   return methods as unknown as Partial<Window["luma"]>;
 }

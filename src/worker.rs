@@ -5,9 +5,10 @@
 //! subprocess trees without changing the server's global current directory.
 
 use anyhow::{Context, Result, anyhow, bail};
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     sync::mpsc,
@@ -119,6 +120,8 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
     let mut permissions = agent_record.configuration.permissions.clone();
     if agent_record.kind == crate::runtime::AgentKind::Teammates {
         permissions.allow_network = agent_record.configuration.network_access.unwrap_or(true);
+        // Cache and Pages tools are Luma-scoped, so the permission profile
+        // allows them without an entry here unless they are denied.
         if permissions.allow_network {
             for tool in ["web_search", "fetch_url"] {
                 if !permissions.denied_tools.iter().any(|item| item == tool)
@@ -208,50 +211,12 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
     // inheriting global context only adds shared defaults and connectors.
     let enabled_tools = agent_record.configuration.enabled_tools.as_slice();
     if !enabled_tools.is_empty() {
-        for name in registry.names().into_iter().chain(
-            [
-                "list_teammates",
-                "create_team",
-                "list_teams",
-                "add_team_member",
-                "add_task_dependency",
-                "create_monitor",
-                "delegate_task",
-                "get_delegated_task",
-                "list_delegated_tasks",
-                "list_routines",
-                "load_routine",
-                "learn_workflow",
-            ]
-            .into_iter()
-            .map(str::to_owned),
-        ) {
+        // Built-in tools (collaboration, memory, skills, routines, Pages)
+        // stay available; the collaboration tools registered below are all
+        // built in, so they never need a denial here.
+        for name in registry.names() {
             if !enabled_tools.iter().any(|enabled| enabled == &name)
-                && !matches!(
-                    name.as_str(),
-                    "ask_question"
-                        | "set_titlebar_status"
-                        | "recall_memory"
-                        | "save_memory"
-                        | "message_user"
-                        | "set_my_role"
-                        | "schedule_task"
-                        | "list_scheduled_tasks"
-                        | "cancel_scheduled_task"
-                        | "list_teammates"
-                        | "create_team"
-                        | "list_teams"
-                        | "add_team_member"
-                        | "add_task_dependency"
-                        | "create_monitor"
-                        | "delegate_task"
-                        | "message_teammate"
-                        | "get_delegated_task"
-                        | "list_delegated_tasks"
-                        | "list_routines"
-                        | "load_routine"
-                        | "learn_workflow"
-                )
+                && !registry.capabilities(&name).builtin
             {
                 permissions.denied_tools.push(name);
             }
@@ -277,7 +242,29 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
                 store.clone(),
                 agent_record.id.clone(),
             ));
+            registry.register(tools::delegation::StopMonitor::new(
+                store.clone(),
+                agent_record.id.clone(),
+            ));
         }
+        registry.register(tools::delegation::ListMonitors::new(
+            store.clone(),
+            agent_record.id.clone(),
+        ));
+        // Suggestions only notify; the user decides whether they run.
+        let from_outside_event = match task.origin_trigger_id.as_deref() {
+            Some(trigger_id) => store
+                .list_event_triggers(Some(&agent_record.id))?
+                .iter()
+                .any(|trigger| trigger.id == trigger_id && trigger.source_id.is_some()),
+            None => false,
+        };
+        registry.register(tools::proposals::ProposeAction::new(
+            store.clone(),
+            agent_record.id.clone(),
+            task.id.clone(),
+            from_outside_event,
+        ));
         registry.register(tools::delegation::MessageTeammate::new(
             store.clone(),
             task.id.clone(),
@@ -309,26 +296,7 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
         // explicitly selects a smaller tool set; delegate_task still passes
         // through the ordinary mutation approval policy above.
         let mut retained = enabled_tools.to_vec();
-        retained.extend([
-            "message_user".to_owned(),
-            "set_my_role".to_owned(),
-            "schedule_task".to_owned(),
-            "list_scheduled_tasks".to_owned(),
-            "cancel_scheduled_task".to_owned(),
-            "list_teammates".to_owned(),
-            "create_team".to_owned(),
-            "list_teams".to_owned(),
-            "add_team_member".to_owned(),
-            "add_task_dependency".to_owned(),
-            "create_monitor".to_owned(),
-            "delegate_task".to_owned(),
-            "message_teammate".to_owned(),
-            "get_delegated_task".to_owned(),
-            "list_delegated_tasks".to_owned(),
-            "list_routines".to_owned(),
-            "load_routine".to_owned(),
-            "learn_workflow".to_owned(),
-        ]);
+        retained.extend(registry.builtin_names());
         registry.retain(&retained);
     }
     let model = DynamicModel::new(&model_config, &config.pricing);
@@ -383,7 +351,7 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
             "A routine started it"
         };
         agent.add_system_context(format!(
-            "# This is a background run\n\n{started_by}; the user didn't just send a message. Your reply is posted in your main chat and the user is notified. If there is nothing they need to know or decide now, reply with exactly {} and nothing else: the run is then hidden.",
+            "# This is a background run\n\n{started_by}; the user didn't just send a message. Your reply is posted in your main chat and the user is notified. If you find something worth doing that changes files or anything outside Luma, suggest it with propose_action instead of doing it, so the user can approve it. If there is nothing they need to know or decide now, reply with exactly {} and nothing else: the run is then hidden.",
             crate::runtime::SILENT_REPLY
         ));
     }
@@ -547,16 +515,6 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
                 .to_owned(),
         );
         agent.add_system_context(
-            "# Pages design capability\n\n\
-             You can design and build complete web pages with the Pages workflow. When the user\n\
-             asks for a page, landing page, website, or visual web experience, discover and load\n\
-             the bundled `pages` skill with list_skills and load_skill before implementation.\n\
-             Inspect the existing workspace and preserve its stack. Build a real responsive page,\n\
-             make its controls work, and verify it with the available project checks and browser\n\
-             preview when permissions allow. Do not stop at a wireframe or a design description."
-                .to_owned(),
-        );
-        agent.add_system_context(
             "# Rich responses\n\n\
              You can combine normal prose with rich visual blocks in your final answer. When a\n\
              visual genuinely improves the answer, emit a fenced `luma` block containing exactly\n\
@@ -579,6 +537,16 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
                 .to_owned(),
         );
     }
+    agent.add_system_context(
+        "# Pages design capability\n\n\
+         You can design and build complete web pages with the Pages workflow. When the user\n\
+         asks for a page, landing page, website, or visual web experience, discover and load\n\
+         the bundled `pages` skill with list_skills and load_skill before implementation.\n\
+         Inspect the existing workspace and preserve its stack. Build a real responsive page,\n\
+         make its controls work, and verify it with the available project checks and browser\n\
+         preview when permissions allow. Do not stop at a wireframe or a design description."
+            .to_owned(),
+    );
     // An agent's own skills remain its own even when it also opts into the
     // Global teammate's shared context.
     for skill_name in &agent_record.configuration.skills {
@@ -894,6 +862,80 @@ pub struct RuntimeSupervisor {
     store: RuntimeStore,
 }
 
+async fn supervise_task(
+    supervisor: RuntimeSupervisor,
+    task_id: String,
+    agent_id: String,
+    leases: WorkspaceLeases,
+    shutdown: CancellationToken,
+) -> (String, String, Result<()>) {
+    supervise_result(
+        task_id.clone(),
+        agent_id,
+        supervisor.run_one(&task_id, &leases, &shutdown),
+    )
+    .await
+}
+
+async fn supervise_result<F>(
+    task_id: String,
+    agent_id: String,
+    future: F,
+) -> (String, String, Result<()>)
+where
+    F: std::future::Future<Output = Result<()>>,
+{
+    let result = catch_worker_panic(future).await;
+    (task_id, agent_id, result)
+}
+
+async fn catch_worker_panic<F>(future: F) -> Result<()>
+where
+    F: std::future::Future<Output = Result<()>>,
+{
+    AssertUnwindSafe(future)
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|panic| {
+            let message = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("worker panicked");
+            Err(anyhow!("task worker panicked: {message}"))
+        })
+}
+
+fn settle_unstarted_task(
+    store: &RuntimeStore,
+    task_id: &str,
+    agent_status: AgentStatus,
+) -> Result<()> {
+    let Some(task) = store.get_task(task_id)? else {
+        return Ok(());
+    };
+    if !matches!(
+        task.status,
+        TaskStatus::Running | TaskStatus::WaitingForApproval | TaskStatus::WaitingForInput
+    ) {
+        return Ok(());
+    }
+    let terminal_status = match agent_status {
+        AgentStatus::Paused => TaskStatus::Paused,
+        AgentStatus::Stopped => TaskStatus::Cancelled,
+        _ => return Ok(()),
+    };
+    store.transition_task(task_id, terminal_status, None, None)?;
+    // The pause/stop request queued a Cancel for this claimed task. No child
+    // existed to receive it, so consume it before a later retry can start.
+    for command in store.pending_gateway_commands(task_id)? {
+        if command.command == crate::runtime::GatewayCommand::Cancel {
+            store.mark_gateway_command_processed(&command.id)?;
+        }
+    }
+    Ok(())
+}
+
 impl RuntimeSupervisor {
     pub fn new(store: RuntimeStore) -> Self {
         Self { store }
@@ -1018,10 +1060,14 @@ impl RuntimeSupervisor {
                         let worker_shutdown = shutdown.clone();
                         workers.spawn(async move {
                             let _lease_guard = lease_guard;
-                            let result = supervisor
-                                .run_one(&task_id, &worker_leases, &worker_shutdown)
-                                .await;
-                            (task_id, agent_id, result)
+                            supervise_task(
+                                supervisor,
+                                task_id,
+                                agent_id,
+                                worker_leases,
+                                worker_shutdown,
+                            )
+                            .await
                         });
                         }
                 }
@@ -1102,6 +1148,7 @@ impl RuntimeSupervisor {
             .get_agent(&task.agent_id)?
             .ok_or_else(|| anyhow!("agent disappeared: {}", task.agent_id))?;
         if matches!(agent.status, AgentStatus::Paused | AgentStatus::Stopped) {
+            settle_unstarted_task(&self.store, task_id, agent.status)?;
             return Ok(());
         }
         let workspace = task
@@ -1124,8 +1171,20 @@ impl RuntimeSupervisor {
                 task.status
             );
         }
-        self.store
-            .set_agent_status(&agent.id, AgentStatus::Active)?;
+        if let Err(error) = self.store.set_agent_status(&agent.id, AgentStatus::Active) {
+            // Pausing or stopping can race with the status check above. In
+            // that case the claim already happened, so settle the claimed task
+            // before returning instead of leaving it Running forever.
+            let current = self
+                .store
+                .get_agent(&agent.id)?
+                .ok_or_else(|| anyhow!("agent disappeared: {}", agent.id))?;
+            if matches!(current.status, AgentStatus::Paused | AgentStatus::Stopped) {
+                settle_unstarted_task(&self.store, task_id, current.status)?;
+                return Ok(());
+            }
+            return Err(error);
+        }
 
         let executable = std::env::current_exe().context("locating luma-core executable")?;
         let mut child = tokio::process::Command::new(executable)
@@ -1549,12 +1608,43 @@ use std::path::PathBuf;
 
 #[cfg(test)]
 mod tests {
-    use super::{WorkerOutput, generate_task_title, identity_context, specialization_guidance};
+    use super::{
+        WorkerOutput, generate_task_title, identity_context, settle_unstarted_task,
+        specialization_guidance, supervise_result,
+    };
     use crate::model::{CompletionRequest, Model, ModelStream};
     use crate::runtime::{AgentConfiguration, AgentKind, RuntimeStore, TaskStatus};
     use tokio_util::sync::CancellationToken;
 
     struct Titler;
+
+    #[test]
+    fn built_in_tools_are_declared_by_the_tools_themselves() {
+        let registry = crate::tools::teammate_registry();
+        for name in [
+            "list_skills",
+            "load_skill",
+            "list_pages",
+            "save_page",
+            "ask_question",
+        ] {
+            assert!(
+                registry.capabilities(name).builtin,
+                "{name} should be built in"
+            );
+        }
+        for name in [
+            "run_command",
+            "write_file",
+            "web_search",
+            "browser_automate",
+        ] {
+            assert!(
+                !registry.capabilities(name).builtin,
+                "{name} should be selectable"
+            );
+        }
+    }
 
     #[async_trait::async_trait]
     impl Model for Titler {
@@ -1635,6 +1725,79 @@ mod tests {
     fn worker_done_message_has_a_stable_supervisor_protocol_tag() {
         let value = serde_json::to_value(WorkerOutput::Done).unwrap();
         assert_eq!(value, serde_json::json!({ "type": "done" }));
+    }
+
+    #[tokio::test]
+    async fn worker_panics_become_task_errors_instead_of_join_errors() {
+        let (task_id, agent_id, result) =
+            supervise_result("task-123".to_owned(), "agent-456".to_owned(), async {
+                panic!("simulated supervisor worker panic");
+                #[allow(unreachable_code)]
+                Ok(())
+            })
+            .await;
+
+        assert_eq!(task_id, "task-123");
+        assert_eq!(agent_id, "agent-456");
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "task worker panicked: simulated supervisor worker panic"
+        );
+    }
+
+    #[test]
+    fn a_claimed_task_is_settled_when_its_agent_is_paused_or_stopped() {
+        let store = RuntimeStore::open_in_memory_for_tests();
+        let agent = store
+            .create_agent(
+                "Ada",
+                None,
+                AgentKind::Teammates,
+                AgentConfiguration::default(),
+            )
+            .unwrap();
+
+        let paused = store
+            .create_task(&agent.id, "Pause this task", None, None, false, None)
+            .unwrap();
+        store.claim_queued_task(&paused.id).unwrap().unwrap();
+        store
+            .set_agent_status(&agent.id, crate::runtime::AgentStatus::Paused)
+            .unwrap();
+        settle_unstarted_task(&store, &paused.id, crate::runtime::AgentStatus::Paused).unwrap();
+        assert_eq!(
+            store.get_task(&paused.id).unwrap().unwrap().status,
+            TaskStatus::Paused
+        );
+        assert!(
+            store
+                .pending_gateway_commands(&paused.id)
+                .unwrap()
+                .is_empty()
+        );
+
+        store
+            .set_agent_status(&agent.id, crate::runtime::AgentStatus::Idle)
+            .unwrap();
+
+        let stopped = store
+            .create_task(&agent.id, "Stop this task", None, None, false, None)
+            .unwrap();
+        store.claim_queued_task(&stopped.id).unwrap().unwrap();
+        store
+            .set_agent_status(&agent.id, crate::runtime::AgentStatus::Stopped)
+            .unwrap();
+        settle_unstarted_task(&store, &stopped.id, crate::runtime::AgentStatus::Stopped).unwrap();
+        assert_eq!(
+            store.get_task(&stopped.id).unwrap().unwrap().status,
+            TaskStatus::Cancelled
+        );
+        assert!(
+            store
+                .pending_gateway_commands(&stopped.id)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
