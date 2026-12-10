@@ -43,7 +43,9 @@ async function launchInteractive(initialSetup = false) {
     <React.StrictMode>
       <App initialSetup={initialSetup} />
     </React.StrictMode>,
-    { exitOnCtrlC: false, maxFps: 60 },
+    // Ctrl+Shift chords only reach the app in terminals speaking the kitty
+    // keyboard protocol; others keep working through Ctrl+K and the commands.
+    { exitOnCtrlC: false, maxFps: 60, kittyKeyboard: { mode: "auto" } },
   );
   try {
     await instance.waitUntilExit();
@@ -64,6 +66,7 @@ async function launchTeammates() {
       exitOnCtrlC: false,
       maxFps: 60,
       incrementalRendering: true,
+      kittyKeyboard: { mode: "auto" },
     },
   );
   try {
