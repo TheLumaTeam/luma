@@ -4,6 +4,7 @@ use std::collections::HashMap;
 pub mod browser;
 pub mod browser_session;
 pub mod cache;
+pub mod code;
 pub mod code_intelligence;
 pub mod delegation;
 pub mod developer;
@@ -44,9 +45,9 @@ impl Tool for AskQuestion {
     }
 }
 
-/// Construct the standard tool set for an isolated agent execution.
-/// Keep registration in one place so Code and Teammates cannot silently gain
-/// different capabilities.
+/// The tool set Code mode and Teammates share. Add a tool here only when both
+/// should have it; Code-only tools go in `code_registry()`, and a test keeps
+/// Teammates a superset of this set.
 pub fn default_registry() -> ToolRegistry {
     use cache::{CacheCreateDirectory, CacheDelete, CacheList, CacheRead, CacheWrite};
     use code_intelligence::{AnalyzeCodebase, FindReferences, FindSymbols};
@@ -105,6 +106,20 @@ pub fn default_registry() -> ToolRegistry {
     tools.register(ReadPage);
     tools.register(SavePage);
     tools.register(DeletePage);
+    tools
+}
+
+/// The tools of Code mode: everything shared, plus the tools only Code mode
+/// gets (see `code`). Teammates start from `default_registry()` instead, so
+/// they never receive these.
+pub fn code_registry() -> ToolRegistry {
+    let mut tools = default_registry();
+    tools.register(code::GitCommit);
+    tools.register(code::GitSwitch);
+    tools.register(code::GitStash);
+    tools.register(code::MoveFile);
+    tools.register(code::DeleteFile);
+    tools.register(code::RunChecks);
     tools
 }
 
@@ -294,7 +309,7 @@ impl Default for ToolRegistry {
 
 #[cfg(test)]
 mod tests {
-    use super::{default_registry, teammate_registry};
+    use super::{code_registry, default_registry, teammate_registry};
 
     #[test]
     fn tools_declare_the_capabilities_permission_policy_relies_on() {
@@ -343,6 +358,43 @@ mod tests {
             super::ToolCapabilities::default()
         );
         assert!(registry.capabilities("mcp__unknown__tool").mutating());
+    }
+
+    #[test]
+    fn code_mode_gets_tools_that_teammates_do_not() {
+        const CODE_ONLY: [&str; 6] = [
+            "git_commit",
+            "git_switch",
+            "git_stash",
+            "move_file",
+            "delete_file",
+            "run_checks",
+        ];
+        let code = code_registry().names();
+        let shared = default_registry().names();
+        let teammates = teammate_registry().names();
+
+        assert!(shared.iter().all(|name| code.contains(name)));
+        for name in CODE_ONLY {
+            assert!(
+                code.iter().any(|tool| tool == name),
+                "Code mode lacks {name}"
+            );
+            assert!(
+                !shared.iter().any(|tool| tool == name),
+                "{name} must not be shared"
+            );
+            assert!(
+                !teammates.iter().any(|tool| tool == name),
+                "Teammates got {name}"
+            );
+        }
+        // Every one changes something, so none may skip approval.
+        let registry = code_registry();
+        for name in CODE_ONLY {
+            assert!(!registry.is_read_only(name), "{name} must need approval");
+            assert!(!registry.capabilities(name).luma_scoped, "{name}");
+        }
     }
 
     #[test]

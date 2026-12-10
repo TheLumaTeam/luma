@@ -115,7 +115,7 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
     let mut registry = if agent_record.kind == crate::runtime::AgentKind::Teammates {
         tools::teammate_registry()
     } else {
-        tools::default_registry()
+        tools::code_registry()
     };
     let mut permissions = agent_record.configuration.permissions.clone();
     if agent_record.kind == crate::runtime::AgentKind::Teammates {

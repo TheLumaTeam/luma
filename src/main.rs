@@ -202,7 +202,7 @@ async fn run() -> Result<()> {
     // Tools
     // ========================================================
 
-    let mut tools = tools::default_registry();
+    let mut tools = tools::code_registry();
     plugins::register_enabled_tools(&mut tools)?;
     mcp::register_enabled_tools(&mut tools)?;
 
@@ -352,7 +352,7 @@ async fn run_desktop_server() -> Result<()> {
     // Tools
     // ========================================================
 
-    let mut tools = tools::default_registry();
+    let mut tools = tools::code_registry();
     plugins::register_enabled_tools(&mut tools)?;
     mcp::register_enabled_tools(&mut tools)?;
 
