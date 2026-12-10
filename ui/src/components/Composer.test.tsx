@@ -62,6 +62,19 @@ async function mount(props: Partial<Props> & { initial?: string } = {}) {
 }
 
 describe("Composer", () => {
+  test("keys that arrive before the next render are all kept", async () => {
+    const view = await mount();
+    // Typing fast delivers several keys between two renders.
+    for (const key of ["h", "e", "l", "l", "o"]) view.stdin.write(key);
+    await tick();
+    expect(view.text()).toContain("hello");
+    view.stdin.write(KEY.backspace);
+    view.stdin.write(KEY.backspace);
+    view.stdin.write("p");
+    await tick();
+    expect(view.text()).toContain("help");
+  });
+
   test("is one line with a cursor and a placeholder, and no buttons", async () => {
     const view = await mount();
     expect(view.text()).toContain("█ Describe a task, or / for commands");

@@ -76,13 +76,43 @@ export function Composer({
     question?.choices ?? [],
     value,
   );
+  // Keys can arrive faster than the screen re-renders, so a handler that read
+  // `value` and `cursor` from its render would edit stale text and drop the
+  // character typed just before. Edits apply to `live`, which they update at
+  // once; `sent` holds our own changes the parent has not rendered yet, so a
+  // render showing an older one of them is not mistaken for new text.
+  const live = useRef({ value, cursor: value.length });
+  const sent = useRef<string[]>([]);
+  const seen = useRef(value);
+  const external = useRef(false);
+  if (value !== seen.current) {
+    seen.current = value;
+    const at = sent.current.indexOf(value);
+    if (at >= 0) sent.current = sent.current.slice(at + 1);
+    else {
+      // The parent set the text itself: cleared after sending, or recalled.
+      sent.current = [];
+      external.current = true;
+    }
+  }
+  if (sent.current.length === 0) live.current.value = value;
+  const moveCursor = (position: number) => {
+    live.current.cursor = position;
+    setCursor(position);
+  };
+  const emit = (next: string) => {
+    live.current.value = next;
+    sent.current.push(next);
+    onChange(next);
+  };
   const changeValue = (next: string) => {
-    if (next === value) return;
-    undoStack.current.push(value);
+    const current = live.current.value;
+    if (next === current) return;
+    undoStack.current.push(current);
     if (undoStack.current.length > 100) undoStack.current.shift();
     redoStack.current = [];
     lastValue.current = next;
-    onChange(next);
+    emit(next);
   };
   const commandPrefix = value.slice(0, cursor);
   const suggestions =
@@ -103,7 +133,7 @@ export function Composer({
 
   const complete = (command: string) => {
     changeValue(`${command} `);
-    setCursor(command.length + 1);
+    moveCursor(command.length + 1);
   };
 
   useTerminalMouse(rootElement, (event, contains) => {
@@ -121,20 +151,21 @@ export function Composer({
       onAttach();
       return;
     }
-    if (contains(inputElement.current)) setCursor(value.length);
+    if (contains(inputElement.current)) moveCursor(value.length);
   });
 
   // Keep the insertion point in sync when the parent clears the prompt after submit.
   useEffect(() => {
     if (value.length === 0) {
-      setCursor(0);
+      moveCursor(0);
       undoStack.current = [];
       redoStack.current = [];
       lastValue.current = "";
-    } else if (lastValue.current !== value) {
-      setCursor(value.length);
+    } else if (external.current) {
+      moveCursor(value.length);
       lastValue.current = value;
     }
+    external.current = false;
   }, [value]);
 
   useEffect(() => {
@@ -143,6 +174,9 @@ export function Composer({
 
   useInput(
     (input, key) => {
+      // The text and cursor as of this key, not as of the last render.
+      const value = live.current.value;
+      const cursor = live.current.cursor;
       if (isTerminalControlInput(input)) return;
       if (attachmentMode && key.escape) {
         onCancelAttachment();
@@ -163,7 +197,7 @@ export function Composer({
       if (key.escape || ((key.ctrl || key.meta) && input.toLowerCase() === "c")) {
         if (value.length > 0) {
           changeValue("");
-          setCursor(0);
+          moveCursor(0);
           return;
         }
       }
@@ -210,8 +244,8 @@ export function Composer({
         if (previous !== undefined) {
           destination.current.push(value);
           lastValue.current = previous;
-          onChange(previous);
-          setCursor(previous.length);
+          emit(previous);
+          moveCursor(previous.length);
         }
         return;
       }
@@ -226,7 +260,7 @@ export function Composer({
         changeValue(
           value.slice(0, replacementStart) + suggestion + value.slice(cursor),
         );
-        setCursor(replacementStart + suggestion.length);
+        moveCursor(replacementStart + suggestion.length);
         setSelectedSuggestion(0);
         return;
       }
@@ -239,7 +273,7 @@ export function Composer({
       if (key.return) {
         if (key.shift) {
           changeValue(value.slice(0, cursor) + "\n" + value.slice(cursor));
-          setCursor(cursor + 1);
+          moveCursor(cursor + 1);
           return;
         }
         // A half-typed command is completed; a whole one is sent.
@@ -261,19 +295,19 @@ export function Composer({
         if (cursor > 0) {
           const start = previousBoundary(value, cursor);
           changeValue(value.slice(0, start) + value.slice(cursor));
-          setCursor(start);
+          moveCursor(start);
           setSelectedSuggestion(0);
         }
         return;
       }
 
       if (key.leftArrow) {
-        setCursor((position) => previousBoundary(value, position));
+        moveCursor(previousBoundary(value, cursor));
         return;
       }
 
       if (key.rightArrow) {
-        setCursor((position) => nextBoundary(value, position));
+        moveCursor(nextBoundary(value, cursor));
         return;
       }
 
@@ -285,14 +319,14 @@ export function Composer({
         if (key.upArrow && previousLineEnd >= 0) {
           const previousLineStart =
             value.lastIndexOf("\n", previousLineEnd - 1) + 1;
-          setCursor(
+          moveCursor(
             previousLineStart +
               Math.min(column, previousLineEnd - previousLineStart),
           );
         } else if (key.downArrow && nextLineStart >= 0) {
           const nextLineEnd = value.indexOf("\n", nextLineStart + 1);
           const end = nextLineEnd < 0 ? value.length : nextLineEnd;
-          setCursor(
+          moveCursor(
             nextLineStart + 1 + Math.min(column, end - nextLineStart - 1),
           );
         }
@@ -300,18 +334,18 @@ export function Composer({
       }
 
       if (key.home) {
-        setCursor(0);
+        moveCursor(0);
         return;
       }
 
       if (key.end) {
-        setCursor(value.length);
+        moveCursor(value.length);
         return;
       }
 
       if (!key.ctrl && !key.meta && input) {
         changeValue(value.slice(0, cursor) + input + value.slice(cursor));
-        setCursor(cursor + input.length);
+        moveCursor(cursor + input.length);
         setSelectedSuggestion(0);
       }
     },
