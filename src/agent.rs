@@ -299,6 +299,18 @@ fn validate_agent_tool_paths(root: &Path, name: &str, input: &str) -> Result<()>
                 }
             }
         }
+        "git_commit" | "git_switch" | "git_stash" | "run_checks" => {
+            paths.push(string_field("path").unwrap_or_else(|| ".".into()));
+        }
+        "delete_file" => {
+            if let Some(path) = string_field("path") {
+                paths.push(path);
+            }
+        }
+        "move_file" => {
+            paths.extend(string_field("from"));
+            paths.extend(string_field("to"));
+        }
         "git_log" | "git_branches" | "find_todos" | "count_lines" | "inspect_project"
         | "find_symbols" | "find_references" => {
             if let Some(path) = string_field("path") {

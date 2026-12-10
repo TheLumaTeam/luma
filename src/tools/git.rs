@@ -396,7 +396,20 @@ fn validate_git_file(
     Ok((repository, file.to_string()))
 }
 
-fn git(path: &str) -> Command {
+/// A directory the tool was pointed at, as a canonical path string.
+pub(super) fn repository_path(path: &str) -> Result<String> {
+    let dir = Path::new(path)
+        .canonicalize()
+        .with_context(|| format!("`{path}` does not exist"))?;
+    if !dir.is_dir() {
+        bail!("`{path}` is not a directory");
+    }
+    dir.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow!("path is not valid UTF-8"))
+}
+
+pub(super) fn git(path: &str) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(path);
     command
@@ -415,7 +428,7 @@ fn parse_status_input(input: &str) -> Result<GitStatusInput> {
     }
 }
 
-fn command_output(name: &str, output: std::process::Output) -> Result<String> {
+pub(super) fn command_output(name: &str, output: std::process::Output) -> Result<String> {
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(anyhow!("{name} failed: {}", stderr.trim()));
