@@ -3,6 +3,7 @@ import type { DOMElement } from "ink";
 import { useEffect, useRef, useState } from "react";
 
 import { theme } from "../theme";
+import { nextBoundary, previousBoundary } from "../cursor";
 
 import type { Status } from "../state";
 import type { ChatAttachment } from "../../../shared/attachments";
@@ -36,6 +37,10 @@ type Props = {
   onCancelRequest: () => void;
   commands: CommandDescriptor[];
 };
+
+/** Text that renders differently as markdown: not every `_` or `~` is markup. */
+export const MARKDOWN_MARKUP =
+  /\*\*[^*\n]+\*\*|(?<![\w*])\*[^*\s][^*\n]*\*(?![\w*])|(?<!\w)_[^_\s][^_\n]*_(?!\w)|~~[^~\n]+~~|`[^`\n]+`|^#{1,6}(?:\s|$)|^\s*[-*+]\s|^\s*\d+\.\s|^>\s|^\s*```|\[[^\]]+\]\(/m;
 
 export function Composer({
   status,
@@ -143,6 +148,18 @@ export function Composer({
         onCancelAttachment();
         return;
       }
+      // Esc stops the request; the half-typed next message is kept.
+      if (
+        key.escape &&
+        !question &&
+        (status === "thinking" ||
+          status === "working" ||
+          status === "streaming" ||
+          status === "waiting")
+      ) {
+        onCancelRequest();
+        return;
+      }
       if (key.escape || ((key.ctrl || key.meta) && input.toLowerCase() === "c")) {
         if (value.length > 0) {
           changeValue("");
@@ -206,7 +223,7 @@ export function Composer({
         const suggestion = suggestions[highlighted]?.[0];
         if (!suggestion) return;
         const replacementStart = cursor - commandPrefix.length;
-        onChange(
+        changeValue(
           value.slice(0, replacementStart) + suggestion + value.slice(cursor),
         );
         setCursor(replacementStart + suggestion.length);
@@ -242,20 +259,21 @@ export function Composer({
       // and otherwise makes Backspace appear completely broken at end-of-line.
       if (key.backspace || key.delete) {
         if (cursor > 0) {
-          changeValue(value.slice(0, cursor - 1) + value.slice(cursor));
-          setCursor(cursor - 1);
+          const start = previousBoundary(value, cursor);
+          changeValue(value.slice(0, start) + value.slice(cursor));
+          setCursor(start);
           setSelectedSuggestion(0);
         }
         return;
       }
 
       if (key.leftArrow) {
-        setCursor((position) => Math.max(0, position - 1));
+        setCursor((position) => previousBoundary(value, position));
         return;
       }
 
       if (key.rightArrow) {
-        setCursor((position) => Math.min(value.length, position + 1));
+        setCursor((position) => nextBoundary(value, position));
         return;
       }
 
@@ -304,7 +322,7 @@ export function Composer({
   const showMarkdownPreview =
     !attachmentMode &&
     !question &&
-    /(?:\*|_|~|`|^#{1,6}(?:\s|$)|^\s*[-*+]\s|^\s*\d+\.\s|^>\s|^\s*```|\[[^\]]+\]\()/m.test(
+    MARKDOWN_MARKUP.test(
       value,
     );
   const cursorColor = busy ? theme.dim : theme.acc;
@@ -315,7 +333,8 @@ export function Composer({
       : busy
         ? "Luma is working"
         : "Describe a task, or / for commands";
-  const under = value.slice(cursor, cursor + 1);
+  const underEnd = nextBoundary(value, cursor);
+  const under = value.slice(cursor, underEnd);
   const block = <Text color={cursorColor}>█</Text>;
   const canAttach = !busy && !question && !attachmentMode && !value;
   const removeHint = attachments.length > 0 ? ["ctrl+x remove file"] : [];
@@ -377,7 +396,7 @@ export function Composer({
                   {under}
                 </>
               )}
-              {value.slice(cursor + 1)}
+              {value.slice(underEnd)}
             </>
           ) : (
             <>

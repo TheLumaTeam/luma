@@ -271,6 +271,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
       return;
     }
     if (
+      state.modelPicker ||
       commandPaletteOpen ||
       conversationSearchOpen ||
       switcherMode ||
@@ -442,7 +443,9 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
 
   async function attachFile(pathInput: string) {
     try {
-      const workspace = await realpath(process.cwd());
+      // The core's workspace, which a switch changes without moving this
+      // process's own directory.
+      const workspace = await realpath(state.session.workspace || process.cwd());
       const target = await realpath(resolve(workspace, pathInput));
       const relativePath = relative(workspace, target);
       if (

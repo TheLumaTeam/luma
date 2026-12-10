@@ -38,3 +38,27 @@ export function formatChatPrompt(text: string, attachments: ChatAttachment[]): s
 
   return `${text}\n\nUser-attached files (reference material):\n\n${sections.join("\n\n")}`;
 }
+
+const ATTACHMENT_HEADER = "\n\nUser-attached files (reference material):\n\n";
+
+/**
+ * The reverse of `formatChatPrompt`: the user's own text, and the names of the
+ * attached files without their contents. `null` when the prompt has none.
+ */
+export function splitChatPrompt(prompt: string): { text: string; files: string[] } | null {
+  const start = prompt.indexOf(ATTACHMENT_HEADER);
+  if (start < 0) return null;
+  const files: string[] = [];
+  let rest = prompt.slice(start + ATTACHMENT_HEADER.length);
+  while (rest.length > 0) {
+    const section = /^File: ([^\n]*)\n(`{3,})\n/.exec(rest);
+    if (!section) return null;
+    const [head, name, fence] = section;
+    // The fence is longer than any run of backticks inside the file.
+    const end = rest.indexOf(`\n${fence}`, head.length - 1);
+    if (end < 0) return null;
+    files.push(name!);
+    rest = rest.slice(end + 1 + fence!.length).replace(/^\n\n/, "");
+  }
+  return files.length > 0 ? { text: prompt.slice(0, start), files } : null;
+}
