@@ -14,6 +14,7 @@ import { ChoiceList } from "./ui/ChoiceList";
 import { clampIndex, moveIndex } from "./ui/choices";
 import { KeyHints } from "./ui/KeyHints";
 import { safeText } from "./ui/layout";
+import { completeArguments, type ArgumentContext } from "../../../shared/slashArguments";
 import { useTerminalMouse } from "../hooks/useTerminalMouse";
 import { isTerminalControlInput } from "../hooks/isTerminalControlInput";
 
@@ -36,11 +37,15 @@ type Props = {
   onCancelQuestion: () => void;
   onCancelRequest: () => void;
   commands: CommandDescriptor[];
+  /** What the arguments of slash commands can be completed with. */
+  argumentContext?: ArgumentContext;
 };
 
 /** Text that renders differently as markdown: not every `_` or `~` is markup. */
 export const MARKDOWN_MARKUP =
   /\*\*[^*\n]+\*\*|(?<![\w*])\*[^*\s][^*\n]*\*(?![\w*])|(?<!\w)_[^_\s][^_\n]*_(?!\w)|~~[^~\n]+~~|`[^`\n]+`|^#{1,6}(?:\s|$)|^\s*[-*+]\s|^\s*\d+\.\s|^>\s|^\s*```|\[[^\]]+\]\(/m;
+
+const NO_ARGUMENTS: ArgumentContext = { chats: [], models: [] };
 
 export function Composer({
   status,
@@ -60,6 +65,7 @@ export function Composer({
   onCancelQuestion,
   onCancelRequest,
   commands,
+  argumentContext = NO_ARGUMENTS,
 }: Props) {
   const [cursor, setCursor] = useState(value.length);
   const [selectedSuggestion, setSelectedSuggestion] = useState(0);
@@ -76,17 +82,52 @@ export function Composer({
     question?.choices ?? [],
     value,
   );
+  // Keys can arrive faster than the screen re-renders, so a handler that read
+  // `value` and `cursor` from its render would edit stale text and drop the
+  // character typed just before. Edits apply to `live`, which they update at
+  // once; `sent` holds our own changes the parent has not rendered yet, so a
+  // render showing an older one of them is not mistaken for new text.
+  const live = useRef({ value, cursor: value.length });
+  const sent = useRef<string[]>([]);
+  const seen = useRef(value);
+  const external = useRef(false);
+  if (value !== seen.current) {
+    seen.current = value;
+    const at = sent.current.indexOf(value);
+    if (at >= 0) sent.current = sent.current.slice(at + 1);
+    else {
+      // The parent set the text itself: cleared after sending, or recalled.
+      sent.current = [];
+      external.current = true;
+    }
+  }
+  if (sent.current.length === 0) live.current.value = value;
+  const moveCursor = (position: number) => {
+    live.current.cursor = position;
+    setCursor(position);
+  };
+  const emit = (next: string) => {
+    live.current.value = next;
+    sent.current.push(next);
+    onChange(next);
+  };
   const changeValue = (next: string) => {
-    if (next === value) return;
-    undoStack.current.push(value);
+    const current = live.current.value;
+    if (next === current) return;
+    undoStack.current.push(current);
     if (undoStack.current.length > 100) undoStack.current.shift();
     redoStack.current = [];
     lastValue.current = next;
-    onChange(next);
+    emit(next);
   };
   const commandPrefix = value.slice(0, cursor);
-  const suggestions =
-    !question && commandPrefix.startsWith("/")
+  const argument =
+    !question && !attachmentMode
+      ? completeArguments(commandPrefix, argumentContext)
+      : null;
+  const suggestions = argument
+    ? argument.suggestions.map(({ value: word, note }) => [word, note ?? ""] as const)
+    : !question && commandPrefix.startsWith("/")
       ? commands
           .filter(({ command }) =>
             command.startsWith(commandPrefix.toLowerCase()),
@@ -101,9 +142,22 @@ export function Composer({
     status === "cancelling";
   const highlighted = clampIndex(selectedSuggestion, suggestions.length);
 
+  /** Puts the chosen word in place of the argument being typed. */
+  const completeArgument = (word: string) => {
+    if (!argument) return;
+    const { value: text, cursor: at } = live.current;
+    const head = text.slice(0, argument.start) + word;
+    // Another argument can follow, so leave room for it.
+    const more = completeArguments(`${head} `, argumentContext) !== null;
+    const next = head + (more ? " " : "") + text.slice(at);
+    changeValue(next);
+    moveCursor(head.length + (more ? 1 : 0));
+    setSelectedSuggestion(0);
+  };
+
   const complete = (command: string) => {
     changeValue(`${command} `);
-    setCursor(command.length + 1);
+    moveCursor(command.length + 1);
   };
 
   useTerminalMouse(rootElement, (event, contains) => {
@@ -121,20 +175,21 @@ export function Composer({
       onAttach();
       return;
     }
-    if (contains(inputElement.current)) setCursor(value.length);
+    if (contains(inputElement.current)) moveCursor(value.length);
   });
 
   // Keep the insertion point in sync when the parent clears the prompt after submit.
   useEffect(() => {
     if (value.length === 0) {
-      setCursor(0);
+      moveCursor(0);
       undoStack.current = [];
       redoStack.current = [];
       lastValue.current = "";
-    } else if (lastValue.current !== value) {
-      setCursor(value.length);
+    } else if (external.current) {
+      moveCursor(value.length);
       lastValue.current = value;
     }
+    external.current = false;
   }, [value]);
 
   useEffect(() => {
@@ -143,6 +198,9 @@ export function Composer({
 
   useInput(
     (input, key) => {
+      // The text and cursor as of this key, not as of the last render.
+      const value = live.current.value;
+      const cursor = live.current.cursor;
       if (isTerminalControlInput(input)) return;
       if (attachmentMode && key.escape) {
         onCancelAttachment();
@@ -163,7 +221,7 @@ export function Composer({
       if (key.escape || ((key.ctrl || key.meta) && input.toLowerCase() === "c")) {
         if (value.length > 0) {
           changeValue("");
-          setCursor(0);
+          moveCursor(0);
           return;
         }
       }
@@ -210,8 +268,8 @@ export function Composer({
         if (previous !== undefined) {
           destination.current.push(value);
           lastValue.current = previous;
-          onChange(previous);
-          setCursor(previous.length);
+          emit(previous);
+          moveCursor(previous.length);
         }
         return;
       }
@@ -222,11 +280,15 @@ export function Composer({
       if (key.tab && suggestions.length > 0) {
         const suggestion = suggestions[highlighted]?.[0];
         if (!suggestion) return;
+        if (argument) {
+          completeArgument(suggestion);
+          return;
+        }
         const replacementStart = cursor - commandPrefix.length;
         changeValue(
           value.slice(0, replacementStart) + suggestion + value.slice(cursor),
         );
-        setCursor(replacementStart + suggestion.length);
+        moveCursor(replacementStart + suggestion.length);
         setSelectedSuggestion(0);
         return;
       }
@@ -239,7 +301,18 @@ export function Composer({
       if (key.return) {
         if (key.shift) {
           changeValue(value.slice(0, cursor) + "\n" + value.slice(cursor));
-          setCursor(cursor + 1);
+          moveCursor(cursor + 1);
+          return;
+        }
+        // A half-typed argument is completed; a whole one is sent.
+        if (argument) {
+          const word = value.slice(argument.start, cursor).toLowerCase();
+          const picked = suggestions[highlighted]?.[0];
+          if (picked && picked.toLowerCase() !== word) {
+            completeArgument(picked);
+            return;
+          }
+          if (!cancelPending) onSubmit();
           return;
         }
         // A half-typed command is completed; a whole one is sent.
@@ -261,19 +334,19 @@ export function Composer({
         if (cursor > 0) {
           const start = previousBoundary(value, cursor);
           changeValue(value.slice(0, start) + value.slice(cursor));
-          setCursor(start);
+          moveCursor(start);
           setSelectedSuggestion(0);
         }
         return;
       }
 
       if (key.leftArrow) {
-        setCursor((position) => previousBoundary(value, position));
+        moveCursor(previousBoundary(value, cursor));
         return;
       }
 
       if (key.rightArrow) {
-        setCursor((position) => nextBoundary(value, position));
+        moveCursor(nextBoundary(value, cursor));
         return;
       }
 
@@ -285,14 +358,14 @@ export function Composer({
         if (key.upArrow && previousLineEnd >= 0) {
           const previousLineStart =
             value.lastIndexOf("\n", previousLineEnd - 1) + 1;
-          setCursor(
+          moveCursor(
             previousLineStart +
               Math.min(column, previousLineEnd - previousLineStart),
           );
         } else if (key.downArrow && nextLineStart >= 0) {
           const nextLineEnd = value.indexOf("\n", nextLineStart + 1);
           const end = nextLineEnd < 0 ? value.length : nextLineEnd;
-          setCursor(
+          moveCursor(
             nextLineStart + 1 + Math.min(column, end - nextLineStart - 1),
           );
         }
@@ -300,18 +373,18 @@ export function Composer({
       }
 
       if (key.home) {
-        setCursor(0);
+        moveCursor(0);
         return;
       }
 
       if (key.end) {
-        setCursor(value.length);
+        moveCursor(value.length);
         return;
       }
 
       if (!key.ctrl && !key.meta && input) {
         changeValue(value.slice(0, cursor) + input + value.slice(cursor));
-        setCursor(cursor + input.length);
+        moveCursor(cursor + input.length);
         setSelectedSuggestion(0);
       }
     },
@@ -351,7 +424,7 @@ export function Composer({
             }))}
             index={highlighted}
             onIndexChange={setSelectedSuggestion}
-            onActivate={complete}
+            onActivate={argument ? completeArgument : complete}
             active
             // Enter and Tab depend on what is typed, so keys are read above.
             keys={false}

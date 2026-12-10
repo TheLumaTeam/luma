@@ -133,6 +133,22 @@ export function TeammatesManager({
   const [editValue, setEditValue] = useState("");
   const [chatInput, setChatInput] = useState("");
   const [chatCursor, setChatCursor] = useState(0);
+  // Keys arrive faster than the screen renders, so edits work on these live
+  // copies; reading `chatInput` and `chatCursor` from the render would apply
+  // each key to stale text and put typed characters in the wrong place.
+  const chatText = useRef("");
+  const chatAt = useRef(0);
+  const replaceChat = (next: string | ((value: string) => string)) => {
+    const value = typeof next === "function" ? next(chatText.current) : next;
+    chatText.current = value;
+    setChatInput(value);
+    if (chatAt.current > value.length) moveChatCursor(value.length);
+  };
+  const moveChatCursor = (next: number | ((position: number) => number)) => {
+    const position = typeof next === "function" ? next(chatAt.current) : next;
+    chatAt.current = position;
+    setChatCursor(position);
+  };
   const [chatOffset, setChatOffset] = useState(0);
   const [taskStatus, setTaskStatus] = useState<string | null>(null);
   const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
@@ -182,7 +198,7 @@ export function TeammatesManager({
       event.button === 0 &&
       contains(chatInputAction.current)
     )
-      setChatCursor(chatInput.length);
+      moveChatCursor(chatInput.length);
   });
 
   const selectedAgent = agents[selected];
@@ -536,8 +552,8 @@ export function TeammatesManager({
           { id: randomUUID(), role: "status", content: "Answer sent." },
         ]);
         setPendingQuestion(null);
-        setChatInput("");
-        setChatCursor(0);
+        replaceChat("");
+        moveChatCursor(0);
       } catch (reason) {
         setError(userError(reason));
       } finally {
@@ -576,8 +592,8 @@ export function TeammatesManager({
       );
       setActiveTaskId(response.data.task.id);
       setTaskStatus("running");
-      setChatInput("");
-      setChatCursor(0);
+      replaceChat("");
+      moveChatCursor(0);
     } catch (reason) {
       setChatLines((lines) => [
         ...lines.filter((line) => line.content !== "Thinking…"),
@@ -633,8 +649,8 @@ export function TeammatesManager({
     const agentId = selectedAgent.id;
     setHistoryLoading(true);
     setChatLines([]);
-    setChatInput("");
-    setChatCursor(0);
+    replaceChat("");
+    moveChatCursor(0);
     setActiveTaskId(null);
     setTaskStatus(null);
     setPendingQuestion(null);
@@ -1064,6 +1080,8 @@ export function TeammatesManager({
   };
 
   useInput((input, key) => {
+    const chatInput = chatText.current;
+    const chatCursor = chatAt.current;
     if (isTerminalControlInput(input)) return;
     // The exit prompt reads its own keys.
     if (blocked) return;
@@ -1077,8 +1095,8 @@ export function TeammatesManager({
       } else if (editing && editValue.length > 0) {
         setEditValue("");
       } else if (view === "chat" && chatInput.length > 0) {
-        setChatInput("");
-        setChatCursor(0);
+        replaceChat("");
+        moveChatCursor(0);
       } else if (activeTaskId) void cancelActiveTask();
       else if (embedded) onRequestExit?.();
       else setConfirmExit(true);
@@ -1094,8 +1112,8 @@ export function TeammatesManager({
         return;
       }
       if (view === "chat" && chatInput.length > 0) {
-        setChatInput("");
-        setChatCursor(0);
+        replaceChat("");
+        moveChatCursor(0);
         return;
       }
     }
@@ -1142,8 +1160,8 @@ export function TeammatesManager({
       }
       if (key.escape) {
         if (chatInput.length > 0) {
-          setChatInput("");
-          setChatCursor(0);
+          replaceChat("");
+          moveChatCursor(0);
           return;
         }
         setView("list");
@@ -1168,42 +1186,42 @@ export function TeammatesManager({
         return;
       }
       if (key.end) {
-        if (chatInput.length > 0) setChatCursor(chatInput.length);
+        if (chatInput.length > 0) moveChatCursor(chatInput.length);
         else setChatOffset(0);
         return;
       }
       if (key.home) {
-        if (chatInput.length > 0) setChatCursor(0);
+        if (chatInput.length > 0) moveChatCursor(0);
         else setChatOffset(Math.max(0, chatLines.length - chatWindowSize));
         return;
       }
       if (key.return) {
         if (key.shift) {
-          setChatInput(
+          replaceChat(
             (value) =>
               value.slice(0, chatCursor) + "\n" + value.slice(chatCursor),
           );
-          setChatCursor(chatCursor + 1);
+          moveChatCursor(chatCursor + 1);
         } else void sendChat();
         return;
       }
       if (key.backspace || key.delete) {
         if (chatCursor > 0) {
-          setChatInput(
+          replaceChat(
             (value) => value.slice(0, chatCursor - 1) + value.slice(chatCursor),
           );
-          setChatCursor(chatCursor - 1);
+          moveChatCursor(chatCursor - 1);
         }
       } else if (key.leftArrow)
-        setChatCursor((cursor) => Math.max(0, cursor - 1));
+        moveChatCursor((cursor) => Math.max(0, cursor - 1));
       else if (key.rightArrow)
-        setChatCursor((cursor) => Math.min(chatInput.length, cursor + 1));
+        moveChatCursor((cursor) => Math.min(chatInput.length, cursor + 1));
       else if (input && !key.ctrl && !key.meta) {
-        setChatInput(
+        replaceChat(
           (value) =>
             value.slice(0, chatCursor) + input + value.slice(chatCursor),
         );
-        setChatCursor(chatCursor + input.length);
+        moveChatCursor(chatCursor + input.length);
       }
       return;
     }
