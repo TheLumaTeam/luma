@@ -14,6 +14,7 @@ import { ChoiceList } from "./ui/ChoiceList";
 import { clampIndex, moveIndex } from "./ui/choices";
 import { KeyHints } from "./ui/KeyHints";
 import { safeText } from "./ui/layout";
+import { completeArguments, type ArgumentContext } from "../../../shared/slashArguments";
 import { useTerminalMouse } from "../hooks/useTerminalMouse";
 import { isTerminalControlInput } from "../hooks/isTerminalControlInput";
 
@@ -36,11 +37,15 @@ type Props = {
   onCancelQuestion: () => void;
   onCancelRequest: () => void;
   commands: CommandDescriptor[];
+  /** What the arguments of slash commands can be completed with. */
+  argumentContext?: ArgumentContext;
 };
 
 /** Text that renders differently as markdown: not every `_` or `~` is markup. */
 export const MARKDOWN_MARKUP =
   /\*\*[^*\n]+\*\*|(?<![\w*])\*[^*\s][^*\n]*\*(?![\w*])|(?<!\w)_[^_\s][^_\n]*_(?!\w)|~~[^~\n]+~~|`[^`\n]+`|^#{1,6}(?:\s|$)|^\s*[-*+]\s|^\s*\d+\.\s|^>\s|^\s*```|\[[^\]]+\]\(/m;
+
+const NO_ARGUMENTS: ArgumentContext = { chats: [], models: [] };
 
 export function Composer({
   status,
@@ -60,6 +65,7 @@ export function Composer({
   onCancelQuestion,
   onCancelRequest,
   commands,
+  argumentContext = NO_ARGUMENTS,
 }: Props) {
   const [cursor, setCursor] = useState(value.length);
   const [selectedSuggestion, setSelectedSuggestion] = useState(0);
@@ -115,8 +121,13 @@ export function Composer({
     emit(next);
   };
   const commandPrefix = value.slice(0, cursor);
-  const suggestions =
-    !question && commandPrefix.startsWith("/")
+  const argument =
+    !question && !attachmentMode
+      ? completeArguments(commandPrefix, argumentContext)
+      : null;
+  const suggestions = argument
+    ? argument.suggestions.map(({ value: word, note }) => [word, note ?? ""] as const)
+    : !question && commandPrefix.startsWith("/")
       ? commands
           .filter(({ command }) =>
             command.startsWith(commandPrefix.toLowerCase()),
@@ -130,6 +141,19 @@ export function Composer({
     status === "waiting" ||
     status === "cancelling";
   const highlighted = clampIndex(selectedSuggestion, suggestions.length);
+
+  /** Puts the chosen word in place of the argument being typed. */
+  const completeArgument = (word: string) => {
+    if (!argument) return;
+    const { value: text, cursor: at } = live.current;
+    const head = text.slice(0, argument.start) + word;
+    // Another argument can follow, so leave room for it.
+    const more = completeArguments(`${head} `, argumentContext) !== null;
+    const next = head + (more ? " " : "") + text.slice(at);
+    changeValue(next);
+    moveCursor(head.length + (more ? 1 : 0));
+    setSelectedSuggestion(0);
+  };
 
   const complete = (command: string) => {
     changeValue(`${command} `);
@@ -256,6 +280,10 @@ export function Composer({
       if (key.tab && suggestions.length > 0) {
         const suggestion = suggestions[highlighted]?.[0];
         if (!suggestion) return;
+        if (argument) {
+          completeArgument(suggestion);
+          return;
+        }
         const replacementStart = cursor - commandPrefix.length;
         changeValue(
           value.slice(0, replacementStart) + suggestion + value.slice(cursor),
@@ -274,6 +302,17 @@ export function Composer({
         if (key.shift) {
           changeValue(value.slice(0, cursor) + "\n" + value.slice(cursor));
           moveCursor(cursor + 1);
+          return;
+        }
+        // A half-typed argument is completed; a whole one is sent.
+        if (argument) {
+          const word = value.slice(argument.start, cursor).toLowerCase();
+          const picked = suggestions[highlighted]?.[0];
+          if (picked && picked.toLowerCase() !== word) {
+            completeArgument(picked);
+            return;
+          }
+          if (!cancelPending) onSubmit();
           return;
         }
         // A half-typed command is completed; a whole one is sent.
@@ -385,7 +424,7 @@ export function Composer({
             }))}
             index={highlighted}
             onIndexChange={setSelectedSuggestion}
-            onActivate={complete}
+            onActivate={argument ? completeArgument : complete}
             active
             // Enter and Tab depend on what is typed, so keys are read above.
             keys={false}

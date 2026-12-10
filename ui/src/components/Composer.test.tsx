@@ -61,6 +61,43 @@ async function mount(props: Partial<Props> & { initial?: string } = {}) {
   };
 }
 
+describe("Composer arguments", () => {
+  const argumentContext = {
+    chats: [
+      { id: "abc123", title: "Fix the parser" },
+      { id: "abd456", title: "Release notes" },
+    ],
+    models: ["gpt-5"],
+  };
+
+  test("a command's arguments are suggested and Tab completes one", async () => {
+    const view = await mount({ initial: "/auto ", argumentContext });
+    expect(view.text()).toContain("run safe shell commands without asking");
+    await view.send("o");
+    await view.send("f");
+    await view.send(KEY.tab);
+    expect(view.text()).toContain("/auto off");
+  });
+
+  test("Enter completes a half-typed argument and sends a whole one", async () => {
+    let sent = 0;
+    const view = await mount({ initial: "/restore ab", argumentContext, onSubmit: () => sent++ });
+    expect(view.text()).toContain("Fix the parser");
+    await view.send(KEY.enter);
+    expect(sent).toBe(0);
+    expect(view.text()).toContain("/restore abc123");
+    await view.send(KEY.enter);
+    expect(sent).toBe(1);
+  });
+
+  test("a subcommand leaves room for its own argument", async () => {
+    const view = await mount({ initial: "/history del", argumentContext });
+    await view.send(KEY.tab);
+    expect(view.text()).toContain("/history delete");
+    expect(view.text()).toContain("Release notes");
+  });
+});
+
 describe("Composer", () => {
   test("keys that arrive before the next render are all kept", async () => {
     const view = await mount();

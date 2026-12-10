@@ -147,6 +147,16 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
       (own) => !state.commands.some((command) => command.command === own.command),
     ),
   ];
+  const argumentContext = {
+    chats: state.archivedChats.map((chat) => ({ id: chat.id, title: chat.title })),
+    models: [
+      ...new Set(
+        [state.session.model, ...(state.modelPicker?.models.map((model) => model.id) ?? [])].filter(
+          (model) => model && model !== "unknown",
+        ),
+      ),
+    ],
+  };
   const messageWindowSize = Math.max(5, (stdout.rows || 24) - 12);
   const messageEnd =
     transcriptOffset > 0
@@ -823,6 +833,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
             <Box width="100%" flexDirection="column" marginTop={1}>
               <Composer
                 commands={availableCommands}
+                argumentContext={argumentContext}
                 status={state.status}
                 cancelPending={state.cancelPending}
                 question={state.question}
