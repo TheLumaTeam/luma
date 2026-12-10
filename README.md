@@ -16,9 +16,22 @@ as an application and asks for your name, model provider, and default workspace.
 Open Luma from Spotlight or Launchpad, your Linux application launcher, or the
 Windows Start menu.
 
+> [!WARNING]
+>
+> Always check any downloaded shell script from the internet before running them because invoking shell scripts directly have a risk of your machine becoming malicious. To check the shell script you downloaded, run these commands:
+> ```sh
+>curl -fsSL https://raw.githubusercontent.com/TheLumaTeam/luma/main/scripts/install.sh -o luma-install.sh
+> less luma-install.sh
+> # Analyze the shell script and check for any malicious scripts.
+> # Once you verified the shell script you downloaded is safe, run it.
+> chmod +x luma-install.sh
+> bash luma-install.sh
+> ```
+
+If you want to risk yourself, run this:
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/TheLumaTeam/luma/main/scripts/install.sh | bash
-luma
 ```
 
 On Windows, run this from PowerShell:
@@ -36,6 +49,11 @@ uses `winget` to install Git for Windows when needed.
 
 Afterwards, `luma update` installs newer releases and `luma doctor` checks the
 installation (`luma doctor --repair` reinstalls it if something is broken).
+
+Now, to run Luma:
+```sh
+luma
+```
 
 Wherever you run the script from, it installs the most recently published
 release, including prereleases. To install a specific release:
