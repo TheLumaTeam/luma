@@ -18,6 +18,8 @@ pub struct AutostartStatus {
     pub executable: Option<String>,
 }
 
+// Only `enable` on macOS writes the plist; other builds use these in tests.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn escape_xml(value: &str) -> String {
     value
         .replace('&', "&amp;")
@@ -28,6 +30,7 @@ fn escape_xml(value: &str) -> String {
 }
 
 /// The LaunchAgent property list for `executable`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn plist_contents(executable: &Path) -> String {
     let executable = escape_xml(&executable.display().to_string());
     format!(

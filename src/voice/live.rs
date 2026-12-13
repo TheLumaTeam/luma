@@ -249,12 +249,30 @@ impl VoiceController {
     }
 }
 
-async fn status(state: &SessionState, phase: SessionPhase, activity: u8) -> SessionStatus {
-    SessionStatus {
-        phase,
-        muted: state.muted,
-        activity,
-        message: None,
+/// Report what the loop is doing. The session lock is released before waiting
+/// on the status channel: holding it there let a reader that fell behind (or
+/// never read, like the CLI) block `stop()` forever once the channel filled.
+/// A stopped session also stops waiting for room, so the loop can end.
+async fn report(
+    state: &tokio::sync::Mutex<SessionState>,
+    status_tx: &mpsc::Sender<SessionStatus>,
+    phase: SessionPhase,
+    activity: u8,
+    message: Option<String>,
+) {
+    let (update, run_cancel) = {
+        let guard = state.lock().await;
+        let update = SessionStatus {
+            phase,
+            muted: guard.muted,
+            activity,
+            message,
+        };
+        (update, guard.run_cancel.clone())
+    };
+    tokio::select! {
+        _ = status_tx.send(update) => {}
+        _ = run_cancel.cancelled() => {}
     }
 }
 
@@ -284,9 +302,7 @@ async fn run_loop_with(
     };
 
     loop {
-        let _ = status_tx
-            .send(status(&*state.lock().await, SessionPhase::Listening, 0).await)
-            .await;
+        report(&state, &status_tx, SessionPhase::Listening, 0, None).await;
 
         // Wait until the user unmutes or the session is stopped.
         let listening = wait_for_speech(&state).await;
@@ -298,20 +314,18 @@ async fn run_loop_with(
         }
 
         // Capture an utterance.
-        let _ = status_tx
-            .send(status(&*state.lock().await, SessionPhase::Listening, 2).await)
-            .await;
+        report(&state, &status_tx, SessionPhase::Listening, 2, None).await;
         let mut capture = match start_utterance(&settings, &*backend) {
             Ok(capture) => capture,
             Err(error) => {
-                let _ = status_tx
-                    .send(SessionStatus {
-                        phase: SessionPhase::Error,
-                        muted: state.lock().await.muted,
-                        activity: 0,
-                        message: Some(error.to_string()),
-                    })
-                    .await;
+                report(
+                    &state,
+                    &status_tx,
+                    SessionPhase::Error,
+                    0,
+                    Some(error.to_string()),
+                )
+                .await;
                 break;
             }
         };
@@ -345,32 +359,30 @@ async fn run_loop_with(
             // Capture failures (no microphone access, no ffmpeg) repeat on
             // every attempt, so report once and end the loop instead of
             // retrying in a tight cycle.
-            let _ = status_tx
-                .send(SessionStatus {
-                    phase: SessionPhase::Error,
-                    muted: state.lock().await.muted,
-                    activity: 0,
-                    message: Some(error.to_string()),
-                })
-                .await;
+            report(
+                &state,
+                &status_tx,
+                SessionPhase::Error,
+                0,
+                Some(error.to_string()),
+            )
+            .await;
             break;
         }
 
         // Transcribe.
-        let _ = status_tx
-            .send(status(&*state.lock().await, SessionPhase::Transcribing, 0).await)
-            .await;
+        report(&state, &status_tx, SessionPhase::Transcribing, 0, None).await;
         let text = match transcribe_utterance(&settings, &capture.output).await {
             Ok((text, _language)) => text,
             Err(error) => {
-                let _ = status_tx
-                    .send(SessionStatus {
-                        phase: SessionPhase::Error,
-                        muted: state.lock().await.muted,
-                        activity: 0,
-                        message: Some(error.to_string()),
-                    })
-                    .await;
+                report(
+                    &state,
+                    &status_tx,
+                    SessionPhase::Error,
+                    0,
+                    Some(error.to_string()),
+                )
+                .await;
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;
             }
@@ -399,9 +411,7 @@ async fn run_loop_with(
         }
 
         // Agent turn.
-        let _ = status_tx
-            .send(status(&*state.lock().await, SessionPhase::Thinking, 0).await)
-            .await;
+        report(&state, &status_tx, SessionPhase::Thinking, 0, None).await;
         let history = state.lock().await.history.clone();
         // The responder blocks (it drives the model on its own runtime), so it
         // runs on a blocking thread: calling it inline would panic with
@@ -427,14 +437,7 @@ async fn run_loop_with(
                     Err(_) => "The reply took too long, so I stopped waiting.".to_string(),
                     _ => "Something went wrong while preparing a reply.".to_string(),
                 };
-                let _ = status_tx
-                    .send(SessionStatus {
-                        phase: SessionPhase::Error,
-                        muted: state.lock().await.muted,
-                        activity: 0,
-                        message: Some(message),
-                    })
-                    .await;
+                report(&state, &status_tx, SessionPhase::Error, 0, Some(message)).await;
                 continue;
             }
         };
@@ -461,9 +464,7 @@ async fn run_loop_with(
         }
 
         // Speak the reply (barge-in aware).
-        let _ = status_tx
-            .send(status(&*state.lock().await, SessionPhase::Speaking, 0).await)
-            .await;
+        report(&state, &status_tx, SessionPhase::Speaking, 0, None).await;
         speak_reply(&settings, &*backend, &reply, &turn_cancel).await;
 
         // If the user barged in, loop around and let a new utterance through.
@@ -857,7 +858,12 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), wait)
             .await
             .expect("the session never answered");
-        session.stop().await;
+        // Nothing here reads the status stream, as with the CLI. Give the loop
+        // time to fill it, then make sure stopping still returns.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::timeout(Duration::from_secs(5), session.stop())
+            .await
+            .expect("stopping the session hung");
 
         assert_eq!(heard[0].role, Role::User);
         assert_eq!(heard[1].role, Role::Assistant);
