@@ -40,6 +40,7 @@ const ASK: Phrase = { doing: "Asking you a question", done: (count) => (count ==
 const PROPOSE: Phrase = { doing: "Writing up a suggestion", done: (count) => `Suggested ${plural(count, "thing")} for you to approve` };
 const MESSAGE: Phrase = { doing: "Sending you a message", done: (count) => `Sent you ${plural(count, "message")}` };
 const METRICS = repeated("Checking how work went", "Checked how work went");
+const CHECKS = repeated("Running the project's checks", "Ran the project's checks");
 const OTHER: Phrase = { doing: "Working", done: (count) => `Took ${plural(count, "other step")}` };
 
 /** Every tool the core registers under a fixed name. Connector and plugin tools are named by their server below. */
@@ -47,11 +48,13 @@ export const PHRASES: Record<string, Phrase> = {
   web_search: SEARCH,
   fetch_url: WEB, http_request: WEB, browser_automate: WEB,
   read_file: FILES, list_directory: FILES, search_files: FILES, find_files: FILES, file_metadata: FILES,
-  write_file: EDITS, patch_file: EDITS,
+  write_file: EDITS, patch_file: EDITS, move_file: EDITS, delete_file: EDITS,
   run_command: COMMANDS,
+  run_checks: CHECKS,
   analyze_codebase: CODE, inspect_project: CODE, find_symbols: CODE, find_references: CODE, find_todos: CODE, count_lines: CODE,
   git_status: GIT_READ, git_diff: GIT_READ, git_log: GIT_READ, git_show: GIT_READ, git_blame: GIT_READ, git_branches: GIT_READ, git_changes: GIT_READ,
   git_stage: GIT_WRITE, git_unstage: GIT_WRITE, git_revert: GIT_WRITE,
+  git_commit: GIT_WRITE, git_switch: GIT_WRITE, git_stash: GIT_WRITE,
   github_get_repository: GITHUB_READ, github_get_pull_request: GITHUB_READ, github_get_pull_request_files: GITHUB_READ,
   github_list_issues: GITHUB_READ, github_list_pull_requests: GITHUB_READ, github_list_pull_request_reviews: GITHUB_READ, github_list_workflow_runs: GITHUB_READ,
   github_create_issue: GITHUB_WRITE, github_create_pull_request: GITHUB_WRITE, github_comment_on_issue: GITHUB_WRITE,
