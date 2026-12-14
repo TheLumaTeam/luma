@@ -45,6 +45,7 @@ export function NotificationSettings({ agentId, name }: { agentId: string; name:
         <input type="time" aria-label="Quiet hours end" className="luma-input" value={settings.quiet_end} onChange={(event) => save({ quiet_end: event.target.value })} />
       </div>}
       <label className="flex items-center gap-2"><input type="checkbox" checked={settings.system_fallback} disabled={!settings.enabled} onChange={(event) => save({ system_fallback: event.target.checked })} /> When Luma isn’t open, show them as system notifications</label>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={settings.sound} disabled={!settings.enabled} onChange={(event) => save({ sound: event.target.checked })} /> Play a sound when a Teammate needs you</label>
       {autostart?.supported && <label className="flex items-center gap-2"><input type="checkbox" checked={autostart.installed} onChange={(event) => toggleAutostart(event.target.checked)} /> Start Luma in the background when I log in, so schedules and triggers run after a restart</label>}
       {error && <p role="alert" className="text-[var(--luma-danger)]">{error}</p>}
     </div>

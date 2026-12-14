@@ -67,6 +67,7 @@ export function NotificationSettingsSection() {
       ? <><input type="time" aria-label="Quiet hours start" value={settings.quiet_start} onChange={(event) => save({ quiet_start: event.target.value })} /> to <input type="time" aria-label="Quiet hours end" value={settings.quiet_end} onChange={(event) => save({ quiet_end: event.target.value })} /></>
       : "Off"}</label></div>
     <div><span>With Luma closed</span><label><input type="checkbox" checked={settings.system_fallback} disabled={!settings.enabled} onChange={(event) => save({ system_fallback: event.target.checked })} /> Show system notifications</label></div>
+    <div><span>Sound</span><label><input type="checkbox" checked={settings.sound} disabled={!settings.enabled} onChange={(event) => save({ sound: event.target.checked })} /> Play a sound when a Teammate needs you</label></div>
     {settings.muted_agents.length > 0 && <div><span>Muted Teammates</span><strong>{settings.muted_agents.length}</strong></div>}
     {error && <p className="management-empty" role="alert">{error}</p>}
   </section>;

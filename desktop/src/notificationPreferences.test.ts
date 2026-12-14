@@ -4,7 +4,7 @@ import { migrateNotificationPreferences } from "./notificationPreferences";
 
 const core: NotificationSettings = {
   enabled: true, quiet_hours_enabled: false, quiet_start: "22:00", quiet_end: "08:00",
-  muted_agents: [], system_fallback: true, customized: false,
+  muted_agents: [], system_fallback: true, sound: true, customized: false,
 };
 
 test("older desktop preferences move into Core once", () => {

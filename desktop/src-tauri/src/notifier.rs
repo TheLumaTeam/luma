@@ -24,6 +24,9 @@ pub struct Notification {
     pub agent_id: Option<String>,
     pub title: String,
     pub body: String,
+    /// The gateway asks for a sound when the notification needs the user.
+    #[serde(default)]
+    pub sound: bool,
 }
 
 /// Parse one line the gateway sent. Unknown fields are ignored.
@@ -124,13 +127,15 @@ fn show(app: &AppHandle, notification: &Notification) {
     if main_window_focused(app) {
         return;
     }
-    if let Err(error) = app
+    let mut builder = app
         .notification()
         .builder()
         .title(&notification.title)
-        .body(&notification.body)
-        .show()
-    {
+        .body(&notification.body);
+    if notification.sound {
+        builder = builder.sound("Glass");
+    }
+    if let Err(error) = builder.show() {
         eprintln!("[luma] could not show a notification: {error}");
     }
 }
@@ -192,7 +197,7 @@ mod tests {
     #[test]
     fn subscribing_sends_the_command_and_yields_notification_lines() {
         let reader = subscribe(
-            gateway("{\"id\":\"n1\",\"agent_id\":\"a1\",\"title\":\"Ada\",\"body\":\"Done\",\"priority\":\"high\"}\n"),
+            gateway("{\"id\":\"n1\",\"agent_id\":\"a1\",\"title\":\"Ada\",\"body\":\"Done\",\"priority\":\"high\",\"sound\":true}\n"),
             None,
         )
         .unwrap();
@@ -204,6 +209,7 @@ mod tests {
                 agent_id: Some("a1".into()),
                 title: "Ada".into(),
                 body: "Done".into(),
+                sound: true,
             })
         );
     }

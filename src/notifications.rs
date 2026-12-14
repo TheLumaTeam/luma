@@ -117,9 +117,12 @@ pub struct NotificationSettings {
     pub quiet_start: String,
     pub quiet_end: String,
     pub muted_agents: Vec<String>,
-    /// With no desktop app running, show notifications through the system
-    /// (macOS `osascript`). Clicking them does not open Luma.
+    /// With no desktop app running, show notifications through the native
+    /// operating-system notification service.
     pub system_fallback: bool,
+    /// Play a sound when a notification needs the user (high priority or
+    /// above: questions, approvals, failures).
+    pub sound: bool,
     /// False until the user saves settings once; lets clients migrate older
     /// client-side preferences exactly once.
     pub customized: bool,
@@ -134,6 +137,7 @@ impl Default for NotificationSettings {
             quiet_end: "08:00".into(),
             muted_agents: Vec::new(),
             system_fallback: true,
+            sound: true,
             customized: false,
         }
     }
@@ -175,6 +179,11 @@ impl NotificationSettings {
         } else {
             minute >= start || minute < end
         }
+    }
+
+    /// Whether showing `notification` should also play a sound.
+    pub fn wants_sound(&self, notification: &NotificationRecord) -> bool {
+        self.sound && notification.priority >= Priority::High
     }
 
     /// Why a notification would be held back now, if it would.
@@ -449,34 +458,30 @@ impl RuntimeStore {
     }
 }
 
-/// Show a notification through macOS itself, for when no desktop app is
-/// running. The text is passed as arguments, never spliced into the script.
-pub fn show_with_system(notification: &NotificationRecord) -> Result<()> {
+/// Show a notification through the native macOS notification center when no
+/// desktop app is running.
+pub fn show_with_system(notification: &NotificationRecord, sound: bool) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        let status = std::process::Command::new("/usr/bin/osascript")
-            .args([
-                "-e",
-                "on run argv",
-                "-e",
-                "display notification (item 2 of argv) with title \"Luma\" subtitle (item 1 of argv)",
-                "-e",
-                "end run",
-                &notification.title,
-                &notification.body,
-            ])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()?;
-        if !status.success() {
-            bail!("osascript could not show the notification");
+        use mac_notification_sys::Notification;
+
+        let mut native = Notification::new();
+        native
+            .title("Luma")
+            .subtitle(&notification.title)
+            .message(&notification.body)
+            .asynchronous(true);
+        if sound {
+            native.default_sound();
         }
+        native
+            .send()
+            .map_err(|error| anyhow::anyhow!("native notification failed: {error}"))?;
         Ok(())
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = notification;
+        let _ = (notification, sound);
         bail!("system notifications without the desktop app are available on macOS only")
     }
 }
