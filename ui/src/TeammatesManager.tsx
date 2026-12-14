@@ -31,7 +31,6 @@ import { finishTool, startedTool } from "./transcript";
 import type { Message } from "./state";
 import { theme } from "./theme";
 import { useTerminalMouse } from "./hooks/useTerminalMouse";
-import { useTerminalFullscreen } from "./hooks/useTerminalFullscreen";
 import { isTerminalControlInput } from "./hooks/isTerminalControlInput";
 
 type RequestEvent = Extract<ServerEvent, { data: { request_id: string } }>;
@@ -177,7 +176,6 @@ export function TeammatesManager({
     Math.max(0, chatEnd - chatWindowSize),
     chatEnd,
   );
-  useTerminalFullscreen(fullScreen);
   /** An exit prompt is up, so nothing else takes keys or clicks. */
   const blocked = confirmExit || (embedded && exitConfirmation);
 

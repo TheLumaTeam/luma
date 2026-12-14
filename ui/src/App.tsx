@@ -40,7 +40,6 @@ import { BrowserManagementPanel } from "./components/BrowserManagementPanel";
 import { marked } from "marked";
 import { theme } from "./theme";
 import { useTerminalMouse } from "./hooks/useTerminalMouse";
-import { useTerminalFullscreen } from "./hooks/useTerminalFullscreen";
 import { isTerminalControlInput } from "./hooks/isTerminalControlInput";
 import {
   formatChatPrompt,
@@ -555,7 +554,6 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     question: state.question,
     overlayOpen,
   });
-  useTerminalFullscreen(fillScreen);
   // The inline view shows a window of messages; a full screen scrolls by line
   // through (nearly) all of them.
   const messageEnd =

@@ -39,42 +39,50 @@ async function applyTerminalTheme() {
 
 async function launchInteractive(initialSetup = false) {
   await applyTerminalTheme();
-  const instance = render(
-    <React.StrictMode>
-      <App initialSetup={initialSetup} />
-    </React.StrictMode>,
-    // Ctrl+Shift chords only reach the app in terminals speaking the kitty
-    // keyboard protocol; others keep working through Ctrl+K and the commands.
-    { exitOnCtrlC: false, maxFps: 60, kittyKeyboard: { mode: "auto" } },
-  );
+  const alternateScreen = process.stdout.isTTY;
+  if (alternateScreen)
+    process.stdout.write("\u001B[?1049h\u001B[?25l\u001B[2J\u001B[H");
+  let instance: ReturnType<typeof render> | undefined;
   try {
+    instance = render(
+      <React.StrictMode>
+        <App initialSetup={initialSetup} />
+      </React.StrictMode>,
+      // Ctrl+Shift chords only reach the app in terminals speaking the kitty
+      // keyboard protocol; others keep working through Ctrl+K and the commands.
+      { exitOnCtrlC: false, maxFps: 60, kittyKeyboard: { mode: "auto" } },
+    );
     await instance.waitUntilExit();
   } finally {
-    instance.clear();
-    if (process.stdout.isTTY)
-      process.stdout.write("\u001B[2J\u001B[H\u001B[?25h");
+    instance?.clear();
+    if (alternateScreen)
+      process.stdout.write("\u001B[?25h\u001B[?1049l");
   }
 }
 
 async function launchTeammates() {
   await applyTerminalTheme();
-  const instance = render(
-    <React.StrictMode>
-      <TeammatesManager />
-    </React.StrictMode>,
-    {
-      exitOnCtrlC: false,
-      maxFps: 60,
-      incrementalRendering: true,
-      kittyKeyboard: { mode: "auto" },
-    },
-  );
+  const alternateScreen = process.stdout.isTTY;
+  if (alternateScreen)
+    process.stdout.write("\u001B[?1049h\u001B[?25l\u001B[2J\u001B[H");
+  let instance: ReturnType<typeof render> | undefined;
   try {
+    instance = render(
+      <React.StrictMode>
+        <TeammatesManager />
+      </React.StrictMode>,
+      {
+        exitOnCtrlC: false,
+        maxFps: 60,
+        incrementalRendering: true,
+        kittyKeyboard: { mode: "auto" },
+      },
+    );
     await instance.waitUntilExit();
   } finally {
-    instance.clear();
-    if (process.stdout.isTTY)
-      process.stdout.write("\u001B[2J\u001B[H\u001B[?25h");
+    instance?.clear();
+    if (alternateScreen)
+      process.stdout.write("\u001B[?25h\u001B[?1049l");
   }
 }
 
