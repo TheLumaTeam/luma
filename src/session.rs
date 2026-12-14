@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::{Confirmation, QuestionAnswer};
 use crate::commands;
 use crate::event::AgentEvent;
-use crate::safety::AutoMode;
+use crate::safety::{AutoMode, ExecutionMode};
 use crate::tools::Tool;
 
 // ============================================================================
@@ -224,6 +224,8 @@ pub struct SessionView {
     /// Safe shell commands run without asking.
     #[serde(default)]
     pub auto_mode: bool,
+    #[serde(default)]
+    pub mode: ExecutionMode,
 }
 
 // ============================================================================
@@ -393,6 +395,8 @@ impl Session {
         question_tx: QuestionAnswerSender,
         cancel: RequestCancellation,
     ) -> Self {
+        let auto_mode = AutoMode::default();
+        auto_mode.set_mode(ExecutionMode::Auto);
         Self {
             info,
             state: SessionState::default(),
@@ -401,7 +405,7 @@ impl Session {
             cancel,
             started_at: None,
             exit_requested: false,
-            auto_mode: AutoMode::default(),
+            auto_mode,
             last_event: None,
             pending: None,
             chat_id: crate::chats::new_id(),
@@ -420,23 +424,37 @@ impl Session {
         self.auto_mode.clone()
     }
 
-    /// `/auto` toggles; `/auto on` and `/auto off` set it.
-    fn set_auto_mode(&mut self, argument: &str) {
-        let on = match argument.trim() {
-            "" => !self.auto_mode.is_on(),
-            "on" => true,
-            "off" => false,
-            _ => {
-                self.push_system("Usage: /auto [on|off]");
-                return;
+    /// Select the session's execution mode. `/mode` cycles through modes.
+    fn set_execution_mode(&mut self, argument: &str) {
+        let mode = match argument.trim() {
+            "" => match self.auto_mode.mode() {
+                ExecutionMode::Normal => ExecutionMode::Auto,
+                ExecutionMode::Auto => ExecutionMode::Plan,
+                ExecutionMode::Plan => ExecutionMode::Yolo,
+                ExecutionMode::Yolo => ExecutionMode::Normal,
+            },
+            value => match ExecutionMode::parse(value) {
+                Some(mode) => mode,
+                None => {
+                    self.push_system("Usage: /mode [normal|auto|plan|yolo]");
+                    return;
+                }
+            },
+        };
+        self.auto_mode.set_mode(mode);
+        let description = match mode {
+            ExecutionMode::Normal => "Tools ask for confirmation. Planning is off.",
+            ExecutionMode::Auto => {
+                "Tools are checked before execution. Safe calls run automatically; uncertain calls ask you."
+            }
+            ExecutionMode::Plan => {
+                "Planning mode is on. Luma can inspect and plan, but cannot make changes."
+            }
+            ExecutionMode::Yolo => {
+                "YOLO mode is on. Tool calls run without confirmation, except dangerous shell commands and tools denied by the permission policy."
             }
         };
-        self.auto_mode.set(on);
-        self.push_system(if on {
-            "Auto mode is on. Luma runs shell commands it judges safe and asks before the rest. It can be wrong, so it is not a sandbox. File edits and other tools still ask as before. Turn it off with /auto off."
-        } else {
-            "Auto mode is off. Luma asks before running shell commands."
-        });
+        self.push_system(format!("{} mode. {description}", mode.label()));
     }
 
     /// Whether a client has asked to exit — sent by `/quit`, or by Ctrl+C
@@ -535,6 +553,7 @@ impl Session {
             usage: self.state.usage,
             elapsed_ms: self.elapsed().map(|elapsed| elapsed.as_millis() as u64),
             auto_mode: self.auto_mode.is_on(),
+            mode: self.auto_mode.mode(),
         }
     }
 
@@ -608,10 +627,33 @@ impl Session {
             return Ok(None);
         }
 
+        if let Some(argument) = text.strip_prefix("/mode")
+            && (argument.is_empty() || argument.starts_with(' '))
+        {
+            self.set_execution_mode(argument);
+            return Ok(None);
+        }
+
         if let Some(argument) = text.strip_prefix("/auto")
             && (argument.is_empty() || argument.starts_with(' '))
         {
-            self.set_auto_mode(argument);
+            let mode = match argument.trim() {
+                "" => {
+                    if self.auto_mode.mode() == ExecutionMode::Auto {
+                        ExecutionMode::Normal
+                    } else {
+                        ExecutionMode::Auto
+                    }
+                }
+                "on" => ExecutionMode::Auto,
+                "off" => ExecutionMode::Normal,
+                _ => {
+                    self.push_system("Usage: /auto [on|off]");
+                    return Ok(None);
+                }
+            };
+            self.auto_mode.set_mode(mode);
+            self.push_system(format!("{} mode.", mode.label()));
             return Ok(None);
         }
 
@@ -1575,6 +1617,8 @@ impl Session {
             "  /memory  list saved user and workspace memories",
             "  /resume  resume the interrupted task in this workspace",
             "  /plan <task> create an implementation plan for a task",
+            "  /mode [normal|auto|plan|yolo] switch execution mode; /mode cycles through them",
+            "  /auto [on|off] switch between Auto and Normal modes",
             "  /restore <chat-id> restore a saved chat as the active conversation",
             "  /summary:add <text> save a summary for this chat",
             "  /model   open the global model picker; /model session changes this session only",
@@ -1609,12 +1653,19 @@ mod tests {
     }
 
     #[test]
-    fn auto_mode_is_off_until_the_user_switches_it_and_reaches_the_agent() {
+    fn auto_mode_is_the_default_and_mode_switches_reach_the_agent() {
         let (mut session, _confirmations) = session();
         let shared = session.auto_mode();
-        assert!(!shared.is_on() && !session.view().auto_mode);
+        assert!(shared.is_on() && session.view().auto_mode);
+        assert_eq!(session.view().mode, ExecutionMode::Auto);
 
-        assert_eq!(session.submit("/auto".into()).unwrap(), None);
+        assert_eq!(session.submit("/mode normal".into()).unwrap(), None);
+        assert!(!shared.is_on() && session.view().mode == ExecutionMode::Normal);
+        session.submit("/mode plan".into()).unwrap();
+        assert_eq!(shared.mode(), ExecutionMode::Plan);
+        session.submit("/mode yolo".into()).unwrap();
+        assert_eq!(shared.mode(), ExecutionMode::Yolo);
+        session.submit("/mode auto".into()).unwrap();
         assert!(shared.is_on() && session.view().auto_mode);
         session.submit("/auto on".into()).unwrap();
         assert!(shared.is_on());
@@ -1622,6 +1673,15 @@ mod tests {
         assert!(shared.is_on());
         session.submit("/auto off".into()).unwrap();
         assert!(!shared.is_on());
+        assert_eq!(shared.mode(), ExecutionMode::Normal);
+        session.submit("/mode".into()).unwrap();
+        assert_eq!(shared.mode(), ExecutionMode::Auto);
+        session.submit("/mode".into()).unwrap();
+        assert_eq!(shared.mode(), ExecutionMode::Plan);
+        assert_eq!(
+            serde_json::to_value(session.view()).unwrap()["mode"],
+            "plan"
+        );
         // Not a prefix match: this is an ordinary prompt.
         assert!(session.submit("/automate this".into()).unwrap().is_some());
         assert!(!shared.is_on());

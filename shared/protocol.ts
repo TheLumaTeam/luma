@@ -156,6 +156,8 @@ export type SessionView = {
   elapsed_ms: number | null;
   /** Safe shell commands run without asking. Older cores omit it. */
   auto_mode?: boolean;
+  /** Session tool execution mode. Older cores omit it. */
+  mode?: "normal" | "auto" | "plan" | "yolo";
 };
 
 export type ChatSummary = {

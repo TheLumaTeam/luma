@@ -216,6 +216,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &LumaTheme, info: &LumaInfo, _c
     // The status bar needs real height because it has a border
     // and one line of content inside it.
     let status_height = if app.welcome_visible { 0 } else { 3 };
+    let notice_height = u16::from(app.mode_notice.is_some());
 
     let layout = Layout::default()
         .direction(Direction::Vertical)
@@ -224,6 +225,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &LumaTheme, info: &LumaInfo, _c
             Constraint::Min(8),                // Main content
             Constraint::Length(status_height), // Status
             Constraint::Length(input_height),  // Input
+            Constraint::Length(notice_height), // Mode notice
         ])
         .split(area);
 
@@ -262,6 +264,36 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &LumaTheme, info: &LumaInfo, _c
 
     if !app.welcome_visible {
         render_status_bar(frame, layout[2], theme, info, app);
+    }
+
+    if let Some(notice) = &app.mode_notice {
+        let (foreground, background) = match app.execution_mode {
+            crate::safety::ExecutionMode::Normal => (
+                ratatui::style::Color::Rgb(139, 184, 240),
+                ratatui::style::Color::Rgb(32, 51, 77),
+            ),
+            crate::safety::ExecutionMode::Auto => (
+                ratatui::style::Color::Rgb(117, 214, 154),
+                ratatui::style::Color::Rgb(29, 57, 41),
+            ),
+            crate::safety::ExecutionMode::Plan => (
+                ratatui::style::Color::Rgb(109, 214, 223),
+                ratatui::style::Color::Rgb(25, 56, 61),
+            ),
+            crate::safety::ExecutionMode::Yolo => (
+                ratatui::style::Color::Rgb(240, 138, 145),
+                ratatui::style::Color::Rgb(67, 35, 41),
+            ),
+        };
+        frame.render_widget(
+            Paragraph::new(notice.as_str()).style(
+                Style::default()
+                    .fg(foreground)
+                    .bg(background)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            layout[4],
+        );
     }
 
     // ------------------------------------------------------------
@@ -364,6 +396,18 @@ fn render_status_bar(frame: &mut Frame, area: Rect, theme: &LumaTheme, info: &Lu
     let mut spans = vec![
         Span::styled(format!(" {} ", indicator), status_style),
         Span::styled(status, status_style),
+        Span::raw("  ·  "),
+        Span::styled(
+            format!("{} MODE", app.execution_mode.label().to_uppercase()),
+            Style::default()
+                .fg(match app.execution_mode {
+                    crate::safety::ExecutionMode::Normal => ratatui::style::Color::Blue,
+                    crate::safety::ExecutionMode::Auto => ratatui::style::Color::Green,
+                    crate::safety::ExecutionMode::Plan => ratatui::style::Color::Cyan,
+                    crate::safety::ExecutionMode::Yolo => ratatui::style::Color::Red,
+                })
+                .add_modifier(Modifier::BOLD),
+        ),
     ];
 
     if let Some(tool) = &app.current_tool {

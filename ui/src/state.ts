@@ -81,6 +81,8 @@ export interface UiState {
   confirmation: { name: string; input: string } | null;
   question: { question_id: string; prompt: string; choices: string[] } | null;
   autoMode: boolean;
+  executionMode: "normal" | "auto" | "plan" | "yolo";
+  modeNotice: { mode: "normal" | "auto" | "plan" | "yolo"; text: string } | null;
   commands: CommandDescriptor[];
   commandOutput: { id: string; content: string } | null;
   gitStatus: {
@@ -134,7 +136,9 @@ export const initialState: UiState = {
   activeTool: null,
   confirmation: null,
   question: null,
-  autoMode: false,
+  autoMode: true,
+  executionMode: "auto",
+  modeNotice: null,
   commands: [],
   commandOutput: null,
   gitStatus: null,

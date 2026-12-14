@@ -16,13 +16,13 @@ const clip = (text: string, width: number) =>
 /** Where you are on the left; model, approval mode and context on the right. */
 export function Footer({
   onModel,
-  onToggleAuto,
+  onToggleMode,
   onContext,
   ...input
 }: Omit<FooterInput, "columns"> & {
   columns?: number;
   onModel: () => void;
-  onToggleAuto: () => void;
+  onToggleMode: () => void;
   onContext: () => void;
 }) {
   const { stdout } = useStdout();
@@ -36,7 +36,7 @@ export function Footer({
   useTerminalMouse(root, (event, contains) => {
     if (event.action !== "press" || event.button !== 0) return;
     if (contains(model.current)) onModel();
-    else if (contains(mode.current)) onToggleAuto();
+    else if (contains(mode.current)) onToggleMode();
     else if (contains(context.current)) onContext();
   });
 
@@ -55,7 +55,17 @@ export function Footer({
           <Text color={theme.dim}>{name}</Text>
         </Box>
         <Box ref={mode}>
-          <Text color={theme.dim}>{parts.mode}</Text>
+          <Text
+            color={{
+              NORMAL: "#6f9fe8",
+              AUTO: "#55b879",
+              PLAN: "#45b9c7",
+              YOLO: "#e36b6b",
+            }[parts.mode]}
+            bold
+          >
+            {parts.mode}
+          </Text>
         </Box>
         {parts.context ? (
           <Box ref={context}>

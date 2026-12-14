@@ -367,7 +367,14 @@ pub fn registry() -> Vec<CommandDescriptor> {
         (
             "auto",
             "/auto",
-            "Toggle auto mode: run safe shell commands without asking",
+            "Switch to Auto mode: review tools and run approved calls automatically",
+            "Conversation",
+            None,
+        ),
+        (
+            "mode",
+            "/mode",
+            "Switch execution mode: normal, auto, plan, or yolo",
             "Conversation",
             None,
         ),
@@ -502,6 +509,14 @@ pub fn suggestions(input: &str) -> Vec<String> {
 
     let input = input.to_lowercase();
 
+    if let Some(argument) = input.strip_prefix("/mode ") {
+        return ["normal", "auto", "plan", "yolo"]
+            .into_iter()
+            .filter(|mode| mode.starts_with(argument.trim()))
+            .map(|mode| format!("/mode {mode}"))
+            .collect();
+    }
+
     registry()
         .iter()
         .map(|item| item.command.as_str())
@@ -543,8 +558,19 @@ mod tui_tests {
         assert_eq!(suggestions("/tea"), vec!["/teammates"]);
         assert!(suggestions("/mem").contains(&"/memory".to_owned()));
         assert!(suggestions("/app").contains(&"/approvals".to_owned()));
+        assert!(suggestions("/mo").contains(&"/mode".to_owned()));
         assert_eq!(suggestions("/plu"), vec!["/plugins"]);
         assert_eq!(suggestions("/mc"), vec!["/mcp"]);
+    }
+
+    #[test]
+    fn mode_arguments_are_autocompleted() {
+        assert_eq!(
+            suggestions("/mode "),
+            vec!["/mode normal", "/mode auto", "/mode plan", "/mode yolo"]
+        );
+        assert_eq!(suggestions("/mode p"), vec!["/mode plan"]);
+        assert_eq!(suggestions("/mode YO"), vec!["/mode yolo"]);
     }
 
     #[test]

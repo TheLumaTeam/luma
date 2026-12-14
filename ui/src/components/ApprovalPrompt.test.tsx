@@ -117,7 +117,7 @@ test("a half-typed message survives an approval that takes keys and is answered"
       <ApprovalPrompt confirmation={edit} truncated={false} autoMode={false} active
         onApprove={() => setPending(false)} onApproveAndAuto={() => {}} onDeny={() => setPending(false)} onCancel={() => {}} />
     ) : (
-      <Composer status="idle" cancelPending={false} value={draft} onChange={setDraft} onSubmit={() => {}} onOpenModelPicker={() => {}}
+      <Composer status="idle" cancelPending={false} value={draft} onChange={setDraft} onSubmit={() => {}} onOpenModelPicker={() => {}} onToggleMode={() => {}}
         onAttach={() => {}} attachments={[]} attachmentMode={false} attachmentError="" onCancelAttachment={() => {}} onRemoveAttachment={() => {}}
         question={null} onAnswer={() => {}} onCancelQuestion={() => {}} onCancelRequest={() => {}} commands={[]} />
     );

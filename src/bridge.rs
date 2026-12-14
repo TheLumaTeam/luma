@@ -74,9 +74,23 @@ fn sync_front(app: &mut App, session: &Session) {
     app.thinking = state.busy;
     app.status = state.status.clone();
     app.confirmation = state.confirmation.clone();
+    app.execution_mode = session.auto_mode().mode();
+    app.mode_notice = state
+        .messages
+        .iter()
+        .rev()
+        .find(|message| {
+            message.role == MessageRole::System
+                && crate::safety::ExecutionMode::from_notice(&message.content).is_some()
+        })
+        .map(|message| message.content.clone());
     app.messages = state
         .messages
         .iter()
+        .filter(|message| {
+            message.role != MessageRole::System
+                || crate::safety::ExecutionMode::from_notice(&message.content).is_none()
+        })
         .map(|message| crate::tui::app::MessageLine {
             role: to_role(message.role),
             content: message.content.clone(),
@@ -217,6 +231,16 @@ async fn handle_key(
 
             _ => Ok(false),
         };
+    }
+
+    if key.code == KeyCode::BackTab
+        || (key.code == KeyCode::Tab && key.modifiers.contains(KeyModifiers::SHIFT))
+    {
+        session
+            .apply(AgentCommand::Submit("/mode".into()))
+            .await?;
+        sync_front(app, session);
+        return Ok(false);
     }
 
     // --------------------------------------------------------

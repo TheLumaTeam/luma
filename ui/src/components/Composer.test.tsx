@@ -27,6 +27,7 @@ function Harness({ initial = "", ...props }: Partial<Props> & { initial?: string
       onChange={setValue}
       onSubmit={() => {}}
       onOpenModelPicker={() => {}}
+      onToggleMode={() => {}}
       onAttach={() => {}}
       attachments={[]}
       attachmentMode={false}
@@ -99,6 +100,13 @@ describe("Composer arguments", () => {
 });
 
 describe("Composer", () => {
+  test("Shift+Tab switches execution mode without completing a slash command", async () => {
+    let toggled = 0;
+    const view = await mount({ initial: "/mo", onToggleMode: () => toggled++ });
+    await view.send(KEY.shiftTab);
+    expect(toggled).toBe(1);
+    expect(view.text()).toContain("/mo█");
+  });
   test("keys that arrive before the next render are all kept", async () => {
     const view = await mount();
     // Typing fast delivers several keys between two renders.

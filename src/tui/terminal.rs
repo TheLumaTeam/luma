@@ -253,10 +253,24 @@ fn sync_from_session(session: &Session, app: &mut App, info: &mut LumaInfo) {
                 name: confirmation.name,
                 input: confirmation.input,
             });
+    app.execution_mode = session.auto_mode().mode();
+    app.mode_notice = state
+        .messages
+        .iter()
+        .rev()
+        .find(|message| {
+            message.role == MessageRole::System
+                && crate::safety::ExecutionMode::from_notice(&message.content).is_some()
+        })
+        .map(|message| message.content.clone());
 
     app.messages = state
         .messages
         .iter()
+        .filter(|message| {
+            message.role != MessageRole::System
+                || crate::safety::ExecutionMode::from_notice(&message.content).is_none()
+        })
         .map(|message| MessageLine {
             role: match message.role {
                 MessageRole::User => crate::tui::app::MessageRole::User,
@@ -382,6 +396,13 @@ async fn handle_key(
 
             _ => Ok(false),
         };
+    }
+
+    if code == KeyCode::BackTab || (code == KeyCode::Tab && modifiers.contains(KeyModifiers::SHIFT))
+    {
+        session.apply(AgentCommand::Submit("/mode".into())).await?;
+        sync_from_session(session, app, info);
+        return Ok(false);
     }
 
     // --------------------------------------------------------

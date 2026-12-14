@@ -17,9 +17,11 @@ describe("footerParts", () => {
   test("drops project and branch when narrow", () => {
     expect(footerParts({ ...base, columns: 48 }).left).toBe("");
   });
-  test("the mode never claims more than auto mode does", () => {
-    expect(footerParts(base).mode).toBe("asks first");
-    expect(footerParts({ ...base, autoMode: true }).mode).toBe("auto commands");
+  test("shows all four execution modes", () => {
+    expect(footerParts(base).mode).toBe("NORMAL");
+    expect(footerParts({ ...base, autoMode: true }).mode).toBe("AUTO");
+    expect(footerParts({ ...base, executionMode: "plan" }).mode).toBe("PLAN");
+    expect(footerParts({ ...base, executionMode: "yolo" }).mode).toBe("YOLO");
   });
   test("rounds context tokens, and says only the number when narrow", () => {
     expect(footerParts({ ...base, contextTokens: 41_234 }).context).toBe("41k context");
@@ -34,10 +36,10 @@ describe("footerParts", () => {
 test("model, mode and context can each be clicked", async () => {
   const clicked: string[] = [];
   const view = render(
-    <Footer {...base} onModel={() => clicked.push("model")} onToggleAuto={() => clicked.push("mode")} onContext={() => clicked.push("context")} />,
+    <Footer {...base} onModel={() => clicked.push("model")} onToggleMode={() => clicked.push("mode")} onContext={() => clicked.push("context")} />,
   );
   await tick();
-  for (const text of ["gpt-5", "asks first", "76k context"]) {
+  for (const text of ["gpt-5", "NORMAL", "76k context"]) {
     const at = locate(view.lastFrame(), text);
     view.stdin.write(click(at.x + 1, at.y));
     await tick();
@@ -47,7 +49,7 @@ test("model, mode and context can each be clicked", async () => {
 
 test("a long branch and model name stay on one line", async () => {
   const view = render(
-    <Footer {...base} branch={"feature/".repeat(20)} model={"model-".repeat(20)} onModel={() => {}} onToggleAuto={() => {}} onContext={() => {}} />,
+    <Footer {...base} branch={"feature/".repeat(20)} model={"model-".repeat(20)} onModel={() => {}} onToggleMode={() => {}} onContext={() => {}} />,
   );
   await tick();
   const lines = plain(view.lastFrame()).split("\n");

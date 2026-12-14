@@ -1231,10 +1231,15 @@ where
             return Ok(());
         }
 
+        let mode = self.auto_mode.mode();
         self.plan_only = input.starts_with("/plan ");
         let input = if let Some(task) = input.strip_prefix("/plan ") {
             format!(
                 "Create an explicit implementation plan for this task, but do not implement it yet: {task}"
+            )
+        } else if mode == safety::ExecutionMode::Plan {
+            format!(
+                "Create an explicit plan for this task. Inspect and reason as needed, but do not implement changes: {input}"
             )
         } else {
             input.to_owned()
@@ -1737,6 +1742,14 @@ before updating them.
                 // Explicit plan
                 // --------------------------------------------------------
                 ReActAction::Plan { content } => {
+                    let plan_mode = self.auto_mode.mode() == safety::ExecutionMode::Plan;
+                    if !self.plan_only && !plan_mode {
+                        self.record_observation(
+                            "plan",
+                            "Plan actions are available only in Plan mode or through an explicit /plan request. Continue with the requested task without generating a plan.",
+                        );
+                        continue;
+                    }
                     tx.send(AgentEvent::PlanGenerated(content.clone())).await?;
 
                     if let Some(checkpoint) = self.checkpoint.as_mut() {
@@ -1751,7 +1764,7 @@ before updating them.
                         .await?;
 
                     if allowed {
-                        if self.plan_only {
+                        if self.plan_only || plan_mode {
                             self.context.add(
                                 MessageRole::System,
                                 "Plan approved and saved. Implementation was not started because this was a plan-only request.",
@@ -1818,6 +1831,19 @@ before updating them.
         question_rx: &mut Receiver<QuestionAnswer>,
     ) -> Result<()> {
         if cancel.is_cancelled() {
+            return Ok(());
+        }
+
+        let mode = self.auto_mode.mode();
+        if mode == safety::ExecutionMode::Yolo
+            && name == "run_command"
+            && safety::is_critical(input.trim())
+        {
+            tx.send(AgentEvent::SystemMessage(
+                "YOLO mode blocked a dangerous shell command.".into(),
+            ))
+            .await?;
+            self.record_not_approved(name, input, "YOLO safety policy blocked this command.");
             return Ok(());
         }
 
@@ -1890,7 +1916,9 @@ before updating them.
         }
 
         // `/plan` promises that nothing changes, including after approval.
-        if self.plan_only && (name == "run_command" || !self.tools.is_read_only(name)) {
+        if (self.plan_only || mode == safety::ExecutionMode::Plan)
+            && (name == "run_command" || !self.tools.is_read_only(name))
+        {
             let message =
                 format!("Cannot execute '{name}' during a plan-only request. Propose a plan.");
             tx.send(AgentEvent::Error(message.clone())).await?;
@@ -1945,13 +1973,16 @@ before updating them.
                 .permission_profile
                 .decide(name, self.tools.capabilities(name))
             {
-                PermissionDecision::Allow => true,
+                PermissionDecision::Allow => {
+                    self.approve_tool_for_mode(name, input, mode, tx, cancel, confirmation_rx)
+                        .await?
+                }
                 PermissionDecision::Deny => {
                     self.record_not_approved(name, &path, POLICY_DENIED_EDIT);
                     return Ok(());
                 }
                 PermissionDecision::RequireApproval => {
-                    self.request_confirmation(name, input, tx, cancel, confirmation_rx)
+                    self.approve_tool_for_mode(name, input, mode, tx, cancel, confirmation_rx)
                         .await?
                 }
             };
@@ -1966,7 +1997,15 @@ before updating them.
                 .permission_profile
                 .decide(name, self.tools.capabilities(name))
             {
-                PermissionDecision::Allow => {}
+                PermissionDecision::Allow => {
+                    if !self
+                        .approve_tool_for_mode(name, input, mode, tx, cancel, confirmation_rx)
+                        .await?
+                    {
+                        self.record_not_approved(name, &display, USER_DENIED);
+                        return Ok(());
+                    }
+                }
                 PermissionDecision::Deny => {
                     let message = format!(
                         "Failed to run tool\n{name}: permission policy denied this operation."
@@ -1976,16 +2015,9 @@ before updating them.
                     return Ok(());
                 }
                 PermissionDecision::RequireApproval => {
-                    let cleared = name == "run_command"
-                        && self.auto_mode.is_on()
-                        && self.auto_mode_clears(input.trim(), tx, cancel).await?;
-                    if cancel.is_cancelled() {
-                        return Ok(());
-                    }
-                    if !cleared
-                        && !self
-                            .request_confirmation(name, &display, tx, cancel, confirmation_rx)
-                            .await?
+                    if !self
+                        .approve_tool_for_mode(name, input, mode, tx, cancel, confirmation_rx)
+                        .await?
                     {
                         self.record_not_approved(name, &display, USER_DENIED);
                         return Ok(());
@@ -2087,6 +2119,113 @@ before updating them.
         }
         self.save_checkpoint();
         Ok(())
+    }
+
+    async fn approve_tool_for_mode(
+        &self,
+        name: &str,
+        input: &str,
+        mode: safety::ExecutionMode,
+        tx: &Sender<AgentEvent>,
+        cancel: &CancellationToken,
+        confirmation_rx: &mut Receiver<Confirmation>,
+    ) -> Result<bool> {
+        if cancel.is_cancelled() {
+            return Ok(false);
+        }
+        match mode {
+            safety::ExecutionMode::Yolo => {
+                if name == "run_command" && safety::is_critical(input.trim()) {
+                    tx.send(AgentEvent::SystemMessage(
+                        "YOLO mode blocked a dangerous shell command.".into(),
+                    ))
+                    .await?;
+                    Ok(false)
+                } else {
+                    Ok(true)
+                }
+            }
+            safety::ExecutionMode::Auto => {
+                if self.auto_mode_clears_tool(name, input, tx, cancel).await? {
+                    Ok(true)
+                } else {
+                    self.request_confirmation(name, input, tx, cancel, confirmation_rx)
+                        .await
+                }
+            }
+            safety::ExecutionMode::Normal | safety::ExecutionMode::Plan => {
+                if mode == safety::ExecutionMode::Plan && self.tools.is_read_only(name) {
+                    Ok(true)
+                } else {
+                    self.request_confirmation(name, input, tx, cancel, confirmation_rx)
+                        .await
+                }
+            }
+        }
+    }
+
+    async fn auto_mode_clears_tool(
+        &self,
+        name: &str,
+        input: &str,
+        tx: &Sender<AgentEvent>,
+        cancel: &CancellationToken,
+    ) -> Result<bool> {
+        if cancel.is_cancelled() {
+            return Ok(false);
+        }
+        if name == "run_command" {
+            return self.auto_mode_clears(input.trim(), tx, cancel).await;
+        }
+        if self.tools.is_read_only(name) {
+            tx.send(AgentEvent::SystemMessage(format!(
+                "Auto mode approved read-only tool: {name}."
+            )))
+            .await?;
+            return Ok(true);
+        }
+        let (instructions, request) = safety::tool_judge_prompt(name, input);
+        let messages = vec![
+            Message {
+                role: MessageRole::System,
+                content: instructions.into(),
+            },
+            Message {
+                role: MessageRole::User,
+                content: request,
+            },
+        ];
+        let verdict = async {
+            let mut stream = self
+                .model
+                .stream(CompletionRequest { messages })
+                .await
+                .ok()?;
+            let mut reply = String::new();
+            while let Some(chunk) = stream.next().await {
+                reply.push_str(&chunk.ok()?);
+                if reply.len() > 2_000 {
+                    return None;
+                }
+            }
+            safety::parse_judgement(&reply)
+        };
+        let judgement = tokio::select! {
+            _ = cancel.cancelled() => return Ok(false),
+            result = tokio::time::timeout(JUDGE_TIMEOUT, verdict) => result.ok().flatten(),
+        };
+        if cancel.is_cancelled() {
+            return Ok(false);
+        }
+        let approved = judgement.as_ref().is_some_and(|verdict| verdict.safe)
+            && self.auto_mode.mode() == safety::ExecutionMode::Auto;
+        let note = match judgement {
+            Some(verdict) if approved => format!("Auto mode approved {name}: {}", verdict.reason),
+            Some(verdict) => format!("Auto mode rejected {name}: {}", verdict.reason),
+            None => format!("Auto mode could not verify {name}; asking for approval."),
+        };
+        tx.send(AgentEvent::SystemMessage(note)).await?;
+        Ok(approved)
     }
 
     /// Tells later turns that an action was refused, so the model neither

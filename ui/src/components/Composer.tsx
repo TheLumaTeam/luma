@@ -26,6 +26,7 @@ type Props = {
   onChange: (value: string) => void;
   onSubmit: () => void;
   onOpenModelPicker: () => void;
+  onToggleMode: () => void;
   onAttach: () => void;
   attachments: ChatAttachment[];
   attachmentMode: boolean;
@@ -54,6 +55,7 @@ export function Composer({
   onChange,
   onSubmit,
   onOpenModelPicker,
+  onToggleMode,
   onAttach,
   attachments,
   attachmentMode,
@@ -275,6 +277,10 @@ export function Composer({
       }
       if (key.ctrl && input.toLowerCase() === "g") {
         onOpenModelPicker();
+        return;
+      }
+      if (key.tab && key.shift) {
+        onToggleMode();
         return;
       }
       if (key.tab && suggestions.length > 0) {
@@ -527,8 +533,8 @@ export function Composer({
             used={canAttach ? 9 : 0}
             hints={
               value
-                ? ["enter send", "shift+enter newline", "ctrl+z undo", ...removeHint]
-                : [...removeHint, "ctrl+k commands", "ctrl+shift+f search", "ctrl+↑↓ prompts"]
+                ? ["shift+tab mode", "enter send", "shift+enter newline", "ctrl+z undo", ...removeHint]
+                : ["shift+tab mode", ...removeHint, "ctrl+k commands", "ctrl+shift+f search", "ctrl+↑↓ prompts"]
             }
           />
         </Box>

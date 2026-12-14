@@ -19,6 +19,12 @@ test("offers a command's words once its name is followed by a space", () => {
   expect(values("/auto")).toBeUndefined();
 });
 
+test("/mode completes all four execution modes", () => {
+  expect(values("/mode ")).toEqual(["normal", "auto", "plan", "yolo"]);
+  expect(values("/mode p")).toEqual(["plan"]);
+  expect(values("/mode YO")).toEqual(["yolo"]);
+});
+
 test("suggests nothing for commands that take free text or are unknown", () => {
   expect(values("/rename ")).toBeUndefined();
   expect(values("/nothing ")).toBeUndefined();

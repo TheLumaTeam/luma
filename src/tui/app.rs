@@ -26,6 +26,8 @@ pub struct App {
 
     // Pending tool confirmation
     pub confirmation: Option<PendingConfirmation>,
+    pub execution_mode: crate::safety::ExecutionMode,
+    pub mode_notice: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -233,6 +235,8 @@ impl App {
             status: "Ready".into(),
 
             confirmation: None,
+            execution_mode: crate::safety::ExecutionMode::Auto,
+            mode_notice: None,
 
             scroll: 0,
             auto_scroll: true,

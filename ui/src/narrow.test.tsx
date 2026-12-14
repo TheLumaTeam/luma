@@ -90,15 +90,15 @@ describe("nothing overflows 48 columns", () => {
     const shown = await fits(
       <>
         <Opening path={`~/projects/${long}`} branch={long} changedCount={12} last={{ id: "c", title: long }} active onReopen={noop} />
-        <Composer status="working" cancelPending={false} value={`/m`} onChange={noop} onSubmit={noop} onOpenModelPicker={noop} onAttach={noop}
+        <Composer status="working" cancelPending={false} value={`/m`} onChange={noop} onSubmit={noop} onOpenModelPicker={noop} onToggleMode={noop} onAttach={noop}
           attachments={[{ name: `${long}.rs`, content: "" }]} attachmentMode={false} attachmentError="" onCancelAttachment={noop} onRemoveAttachment={noop}
           question={null} onAnswer={noop} onCancelQuestion={noop} onCancelRequest={noop}
           commands={[{ id: "m", command: "/model", description: wide, category: "x", shortcut: null }]} />
-        <Footer branch={long} model={long} autoMode contextTokens={123_456} onModel={noop} onToggleAuto={noop} onContext={noop} />
+        <Footer branch={long} model={long} autoMode contextTokens={123_456} onModel={noop} onToggleMode={noop} onContext={noop} />
       </>,
     );
     expect(lineWith(shown, "reopen")).toContain("Last time:");
-    expect(lineWith(shown, "auto commands")).toContain("123k");
+    expect(lineWith(shown, "AUTO")).toContain("123k");
     expect(shown).not.toContain("123k context");
     // The footer drops the project and branch.
     expect(shown.trimEnd().split("\n").at(-1)).not.toContain("a-very-long-unbroken-name-that-cannot-wrap");
@@ -106,7 +106,7 @@ describe("nothing overflows 48 columns", () => {
 
   test("an empty input and its hints", async () => {
     const shown = await fits(
-      <Composer status="idle" cancelPending={false} value="" onChange={noop} onSubmit={noop} onOpenModelPicker={noop} onAttach={noop}
+      <Composer status="idle" cancelPending={false} value="" onChange={noop} onSubmit={noop} onOpenModelPicker={noop} onToggleMode={noop} onAttach={noop}
         attachments={[]} attachmentMode={false} attachmentError="" onCancelAttachment={noop} onRemoveAttachment={noop}
         question={{ question_id: "q", prompt: wide, choices: [long, "short"] }} onAnswer={noop} onCancelQuestion={noop} onCancelRequest={noop} commands={[]} />,
     );

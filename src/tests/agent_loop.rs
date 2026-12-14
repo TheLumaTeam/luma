@@ -87,6 +87,23 @@ async fn run_agent_once(
     user_input: &str,
     confirmations: Vec<Confirmation>,
 ) -> Vec<AgentEvent> {
+    run_agent_once_in_mode(
+        react_actions,
+        model_responses,
+        user_input,
+        confirmations,
+        crate::safety::ExecutionMode::Normal,
+    )
+    .await
+}
+
+async fn run_agent_once_in_mode(
+    react_actions: Vec<ReActAction>,
+    model_responses: Vec<String>,
+    user_input: &str,
+    confirmations: Vec<Confirmation>,
+    mode: crate::safety::ExecutionMode,
+) -> Vec<AgentEvent> {
     let mut tools = ToolRegistry::new();
     tools.register(ReadFile);
     tools.register(ListDirectory);
@@ -110,6 +127,9 @@ async fn run_agent_once(
     let react = crate::react::ReAct::new(model.clone(), &tools);
 
     let mut agent = Agent::new(model, react, tools, History::default(), String::new());
+    let execution_mode = crate::safety::AutoMode::default();
+    execution_mode.set_mode(mode);
+    agent.set_auto_mode(execution_mode);
 
     let (event_tx, mut event_rx) = mpsc::channel::<AgentEvent>(100);
     let (input_tx, input_rx) = mpsc::channel::<String>(10);
@@ -452,6 +472,9 @@ async fn a_react_failure_after_work_started_does_not_claim_the_task_is_done() {
             History::default(),
             String::new(),
         );
+        let execution_mode = crate::safety::AutoMode::default();
+        execution_mode.set_mode(crate::safety::ExecutionMode::Auto);
+        agent.set_auto_mode(execution_mode);
         let (event_tx, mut event_rx) = mpsc::channel::<AgentEvent>(32);
         let (input_tx, input_rx) = mpsc::channel::<String>(4);
         let (_confirmation_tx, confirmation_rx) = mpsc::channel::<Confirmation>(4);
@@ -785,7 +808,7 @@ async fn test_a_inspect() {
     in_temp_dir(|dir| async move {
         std::fs::write(dir.join("hello.txt"), "hello from test").unwrap();
 
-        let events = run_agent_once(
+        let events = run_agent_once_in_mode(
             vec![
                 ReActAction::Tool {
                     name: "read_file".into(),
@@ -798,6 +821,7 @@ async fn test_a_inspect() {
             vec!["The file says hello.".into()],
             "read the file hello.txt in this project",
             vec![],
+            crate::safety::ExecutionMode::Auto,
         )
         .await;
 
@@ -822,8 +846,14 @@ async fn agent_does_not_force_a_final_answer_after_twelve_actions() {
             content: "All thirteen inspection steps are complete.".into(),
         });
 
-        let events =
-            run_agent_once(actions, vec![], "inspect this project thoroughly", vec![]).await;
+        let events = run_agent_once_in_mode(
+            actions,
+            vec![],
+            "inspect this project thoroughly",
+            vec![],
+            crate::safety::ExecutionMode::Auto,
+        )
+        .await;
 
         assert_eq!(
             tool_names(&events)
@@ -868,6 +898,30 @@ async fn plan_only_request_does_not_execute_tools() {
         assert!(matches!(events.last(), Some(AgentEvent::Finished)));
     })
     .await;
+}
+
+#[tokio::test]
+async fn plan_mode_generates_and_saves_a_plan_without_implementing() {
+    let events = run_agent_once_in_mode(
+        vec![ReActAction::Plan {
+            content: "Inspect the module, propose a change, then verify it.".into(),
+        }],
+        vec![],
+        "Add a feature to this project.",
+        vec![Confirmation::Allow],
+        crate::safety::ExecutionMode::Plan,
+    )
+    .await;
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::PlanGenerated(_)))
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::ToolStarted { .. }))
+    );
 }
 
 // ── Test B: modify ──────────────────────────────────────────────────────────
@@ -1255,9 +1309,13 @@ async fn reject_then_cancel_is_remembered_and_does_not_answer_the_next_request()
     .await;
 }
 
-/// Runs one command with auto mode on. `verdict` is the model's reply if the
-/// command has to be judged. Every approval request is denied.
-async fn run_command_in_auto_mode(command: &str, verdict: Option<&str>) -> Vec<AgentEvent> {
+/// Runs one command in a selected execution mode. `verdict` is the model's
+/// safety-review reply when Auto mode needs one. Every approval is denied.
+async fn run_command_in_mode(
+    command: &str,
+    verdict: Option<&str>,
+    mode: crate::safety::ExecutionMode,
+) -> Vec<AgentEvent> {
     let mut tools = ToolRegistry::new();
     tools.register(RunCommand);
     let mut responses =
@@ -1270,7 +1328,7 @@ async fn run_command_in_auto_mode(command: &str, verdict: Option<&str>) -> Vec<A
     let mut agent = Agent::new(model, react, tools, History::default(), String::new());
     agent.set_force_react(true);
     let auto_mode = crate::safety::AutoMode::default();
-    auto_mode.set(true);
+    auto_mode.set_mode(mode);
     agent.set_auto_mode(auto_mode);
     let (event_tx, mut event_rx) = mpsc::channel::<AgentEvent>(64);
     let (input_tx, input_rx) = mpsc::channel::<String>(2);
@@ -1325,21 +1383,23 @@ fn ran(events: &[AgentEvent]) -> bool {
 
 #[tokio::test]
 async fn auto_mode_runs_a_read_only_command_without_asking() {
-    let events = run_command_in_auto_mode("echo hello", None).await;
+    let events = run_command_in_mode("echo hello", None, crate::safety::ExecutionMode::Auto).await;
     assert!(ran(&events) && !asked(&events));
 }
 
 #[tokio::test]
 async fn auto_mode_runs_what_the_model_judges_safe() {
     let verdict = r#"{"safe":true,"reason":"does nothing"}"#;
-    let events = run_command_in_auto_mode(": no-op", Some(verdict)).await;
+    let events =
+        run_command_in_mode(": no-op", Some(verdict), crate::safety::ExecutionMode::Auto).await;
     assert!(ran(&events) && !asked(&events));
 }
 
 #[tokio::test]
 async fn auto_mode_asks_when_the_model_says_unsafe_or_is_unclear() {
     for verdict in [r#"{"safe":false,"reason":"unknown"}"#, "Looks fine to me!"] {
-        let events = run_command_in_auto_mode(": no-op", Some(verdict)).await;
+        let events =
+            run_command_in_mode(": no-op", Some(verdict), crate::safety::ExecutionMode::Auto).await;
         assert!(asked(&events) && !ran(&events), "{verdict}");
     }
 }
@@ -1347,8 +1407,37 @@ async fn auto_mode_asks_when_the_model_says_unsafe_or_is_unclear() {
 #[tokio::test]
 async fn auto_mode_never_lets_the_model_clear_a_destructive_command() {
     // No verdict is scripted: the model is not consulted.
-    let events = run_command_in_auto_mode("rm -rf nothing-here", None).await;
+    let events = run_command_in_mode(
+        "rm -rf nothing-here",
+        None,
+        crate::safety::ExecutionMode::Auto,
+    )
+    .await;
     assert!(asked(&events) && !ran(&events));
+}
+
+#[tokio::test]
+async fn yolo_mode_runs_uncertain_commands_without_asking() {
+    let events = run_command_in_mode(": no-op", None, crate::safety::ExecutionMode::Yolo).await;
+    assert!(ran(&events) && !asked(&events));
+}
+
+#[tokio::test]
+async fn yolo_mode_allows_git_reads_without_asking() {
+    let events = run_command_in_mode("git status", None, crate::safety::ExecutionMode::Yolo).await;
+    assert!(ran(&events) && !asked(&events));
+}
+
+#[tokio::test]
+async fn yolo_mode_rejects_dangerous_commands_without_asking() {
+    let events = run_command_in_mode(
+        "rm -rf --preserve-root /",
+        None,
+        crate::safety::ExecutionMode::Yolo,
+    )
+    .await;
+    assert!(!ran(&events) && !asked(&events));
+    assert!(events.iter().any(|event| matches!(event, AgentEvent::SystemMessage(message) if message.contains("YOLO mode blocked"))));
 }
 
 #[tokio::test]

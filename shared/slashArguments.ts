@@ -31,6 +31,14 @@ const chats: Slot = ({ chats: saved }) =>
 /** The words of each command, one slot per argument position. */
 const COMMANDS: Record<string, Slot[] | ((previous: string[]) => Slot | null)> = {
   "/auto": [words(["on", "run safe shell commands without asking"], ["off", "ask before every command"])],
+  "/mode": [
+    words(
+      ["normal", "ask before every tool call"],
+      ["auto", "review tool calls and approve safe ones automatically"],
+      ["plan", "inspect and plan without making changes"],
+      ["yolo", "approve permitted tool calls automatically"],
+    ),
+  ],
   "/model": [
     ({ models }) => [
       { value: "session", note: "choose a model for this conversation only" },

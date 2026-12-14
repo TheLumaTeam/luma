@@ -6,6 +6,7 @@ export const KEY = {
   enter: "\r",
   escape: "\u001B",
   tab: "\t",
+  shiftTab: "\u001B[Z",
   backspace: "\u007F",
 } as const;
 

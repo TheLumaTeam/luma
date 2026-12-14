@@ -39,6 +39,7 @@ import { ComputerManagementPanel } from "./components/ComputerManagementPanel";
 import { BrowserManagementPanel } from "./components/BrowserManagementPanel";
 import { marked } from "marked";
 import { theme } from "./theme";
+import { MODE_COLORS } from "./mode";
 import { useTerminalMouse } from "./hooks/useTerminalMouse";
 import { isTerminalControlInput } from "./hooks/isTerminalControlInput";
 import {
@@ -1072,6 +1073,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                 value={input}
                 onChange={setInput}
                 onOpenModelPicker={openModelPicker}
+                onToggleMode={toggleAutoMode}
                 onAttach={() => {
                   setAttachmentMode(true);
                   setAttachmentError("");
@@ -1243,17 +1245,30 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
               />
             </Box>
           ) : null}
+          {state.modeNotice ? (
+            <Box
+              width="100%"
+              paddingX={1}
+              marginTop={1}
+              backgroundColor={MODE_COLORS[state.modeNotice.mode].background}
+            >
+              <Text color={MODE_COLORS[state.modeNotice.mode].foreground} bold>
+                {safeText(state.modeNotice.text)}
+              </Text>
+            </Box>
+          ) : null}
           <Box marginTop={1}>
             <Footer
               branch={state.gitStatus?.branch}
               model={state.session.model}
               autoMode={state.autoMode}
+              executionMode={state.executionMode}
               contextTokens={state.lastPromptTokens}
               onModel={() => {
                 closeLists();
                 openModelPicker();
               }}
-              onToggleAuto={toggleAutoMode}
+              onToggleMode={toggleAutoMode}
               onContext={() => {
                 closeLists();
                 setCommandPanel("context");

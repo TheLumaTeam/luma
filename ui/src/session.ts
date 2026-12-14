@@ -7,6 +7,7 @@ import { startDesktopServer, stopDesktopServer } from "./server";
 import { LumaClient } from "./client";
 
 import { initialState, type UiState } from "./state";
+import { parseModeNotice } from "./mode";
 import { finishTool, keepIfSame, snapshotUpdate, startedTool } from "./transcript";
 import { sendApproveAndAuto, sendDenyAndStop, stillPending } from "./approval";
 import type { Confirmation } from "./approval";
@@ -175,6 +176,12 @@ export function useSession(initialSetup = false) {
           break;
 
         case "SystemMessage":
+          {
+            const modeNotice = parseModeNotice(event.data);
+            if (modeNotice) {
+              return { ...current, modeNotice };
+            }
+          }
           messages.push({
             id: crypto.randomUUID(),
             role: "system",
@@ -251,6 +258,18 @@ export function useSession(initialSetup = false) {
       case "session": {
         const pending = stillPending(event.data.session.confirmation, answered.current);
         answered.current = pending.answered;
+        const modeNotice = [...event.data.session.messages]
+          .reverse()
+          .filter((message) => message.role === "system")
+          .map((message) => parseModeNotice(message.content))
+          .find((notice) => notice !== null) ?? null;
+        const snapshot = {
+          ...event.data.session,
+          messages: event.data.session.messages.filter(
+            (message) =>
+              message.role !== "system" || parseModeNotice(message.content) === null,
+          ),
+        };
         setState((current) => ({
           ...current,
           session: event.data.session.info,
@@ -274,10 +293,12 @@ export function useSession(initialSetup = false) {
             ].slice(0, 6);
           })(),
           usage: event.data.session.usage,
-          ...snapshotUpdate(current, event.data.session),
+          ...snapshotUpdate(current, snapshot),
           confirmation: pending.confirmation,
           question: event.data.session.question ?? null,
           autoMode: event.data.session.auto_mode === true,
+          executionMode: event.data.session.mode ?? (event.data.session.auto_mode ? "auto" : "normal"),
+          modeNotice,
           planText: [...event.data.session.messages].reverse().find((message) => message.role === "plan")?.content ?? null,
         }));
         break;
@@ -717,7 +738,13 @@ export function useSession(initialSetup = false) {
       try {
         client.send({
           type: "prompt",
-          data: { text: state.autoMode ? "/auto off" : "/auto on" },
+          data: { text: "/mode" },
+        });
+        setState((current) => {
+          const modes = ["normal", "auto", "plan", "yolo"] as const;
+          const index = modes.indexOf(current.executionMode);
+          const executionMode = modes[(index + 1) % modes.length] ?? "auto";
+          return { ...current, executionMode, autoMode: executionMode === "auto" };
         });
       } catch (error) {
         addMessage("error", userError(error));
