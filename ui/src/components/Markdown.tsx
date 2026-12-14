@@ -1,11 +1,51 @@
 import { marked, type Token, type Tokens } from "marked";
 import { Box, Text } from "ink";
 import { memo, useRef, type ReactNode } from "react";
+import hljs from "highlight.js/lib/common";
 
 import { theme } from "../theme";
 import { safeText } from "./ui/layout";
 
 type InlineToken = Token;
+
+type HighlightNode = string | { scope?: string; children: HighlightNode[] };
+
+const syntaxColor = (scope: string | undefined) => {
+  if (!scope) return theme.tx;
+  if (scope === "comment" || scope === "doctag") return theme.faint;
+  if (scope === "string" || scope === "regexp" || scope === "char.escape") return theme.add;
+  if (scope === "number" || scope === "literal" || scope === "symbol") return theme.acc;
+  if (scope === "keyword" || scope === "built_in" || scope === "type" || scope === "meta") return theme.acc;
+  if (scope.startsWith("title.function") || scope.startsWith("title.class")) return theme.hi;
+  if (scope === "attr" || scope === "attribute") return theme.acc;
+  if (scope === "operator" || scope === "punctuation") return theme.dim;
+  return theme.tx;
+};
+
+export function highlightedCode(source: string, language?: string): ReactNode[] {
+  try {
+    const requested = language?.trim().split(/[\s,{]/, 1)[0]?.toLowerCase();
+    const result = requested && hljs.getLanguage(requested)
+      ? hljs.highlight(source, { language: requested, ignoreIllegals: true })
+      : requested
+        ? null
+        : hljs.highlightAuto(source);
+    if (!result) return [source];
+    const root = (result._emitter as unknown as { rootNode: { children: HighlightNode[] } }).rootNode;
+    const renderNodes = (nodes: HighlightNode[], key: string): ReactNode[] =>
+      nodes.map((node, index) => {
+        if (typeof node === "string") return node;
+        return (
+          <Text key={`${key}-${index}`} color={syntaxColor(node.scope)} bold={node.scope?.startsWith("title.function") || node.scope?.startsWith("title.class")} italic={node.scope === "comment"}>
+            {renderNodes(node.children, `${key}-${index}`)}
+          </Text>
+        );
+      });
+    return renderNodes(root.children, "syntax");
+  } catch {
+    return [source];
+  }
+}
 
 function children(tokens: Token[] | undefined, key: string): ReactNode[] {
   return inline(tokens ?? [], key);
@@ -108,11 +148,10 @@ function blocks(tokens: Token[], keyPrefix = "md", tone: Tone = "reply"): ReactN
           </Box>
         );
       case "code":
-        // Indented, with no box: the indent and dimmer text set it apart.
         return (
           <Box key={key} flexDirection="column" marginY={1} marginLeft={2}>
-            {token.lang ? <Text color={theme.faint}>{token.lang}</Text> : null}
-            <Text color={theme.dim}>{token.text}</Text>
+            {token.lang ? <Text color={theme.faint}>{token.lang.split(/[\s,{]/, 1)[0]}</Text> : null}
+            <Text wrap="wrap">{highlightedCode(token.text, token.lang)}</Text>
           </Box>
         );
       case "blockquote":

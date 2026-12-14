@@ -128,8 +128,14 @@ export function ModelPicker({
         setApiKey("");
         setCustomStage("providerKey");
       } else onSelectProvider(provider);
-    } else if (selected.model) onChooseModel(selected.model);
-    else setCustomStage("model");
+    } else if (selected.model) {
+      if (draftProvider && scope === "global") {
+        setModel(selected.model);
+        setCustomStage("save");
+      } else if (draftProvider) {
+        onChooseModel(selected.model, draftProvider, false, apiKey.trim() || null);
+      } else onChooseModel(selected.model);
+    } else setCustomStage("model");
   }
 
   useTerminalMouse(rootElement, (event, contains) => {
@@ -180,8 +186,14 @@ export function ModelPicker({
             supports_model_discovery: true,
             api_key_env: null,
           };
-          setDraftProvider(provider);
-          setCustomStage("model");
+          if (provider.supports_model_discovery) {
+            setDraftProvider(provider);
+            onSelectProvider(provider, apiKey.trim());
+            setCustomStage(null);
+          } else {
+            setDraftProvider(provider);
+            setCustomStage("model");
+          }
         } else if (customStage === "model" && model.trim()) {
           if (draftProvider && scope === "global") setCustomStage("save");
           else if (draftProvider)

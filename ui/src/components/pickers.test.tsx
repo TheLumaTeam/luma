@@ -240,7 +240,7 @@ describe("model picker", () => {
     expect(view.text()).toContain("Enter a model ID yourself");
   });
 
-  test("a custom provider is set up step by step, with a save toggle", async () => {
+  test("a custom provider is discovered after its connection details are entered", async () => {
     const { view, done } = await open({ providers: [] });
     await view.type(KEY.enter);
     expect(view.text()).toContain("Provider name");
@@ -249,12 +249,28 @@ describe("model picker", () => {
     await view.type("http://h/v1/", KEY.enter);
     expect(view.text()).toContain("API key (optional)");
     await view.type(KEY.enter);
-    await view.type("m-1", KEY.enter);
+    expect(done).toEqual([["provider", "custom-mine", ""]]);
+    view.rerender(
+      <ModelPicker
+        providers={[]}
+        models={[model("m-1")]}
+        stage="models"
+        scope="global"
+        loading={false}
+        error={null}
+        onSelectProvider={(p, key) => done.push(["provider", p.id, key])}
+        onChooseModel={(m, p, save, key) => done.push(["model", m, p?.id, save, key])}
+        onClose={() => done.push("close")}
+      />,
+    );
+    await tick();
+    await view.type(KEY.enter);
     expect(view.text()).toContain("Save this provider");
-    await view.clickOn("Yes");
-    expect(view.text()).toContain("No");
-    await view.type("y", KEY.enter);
-    expect(done).toEqual([["model", "m-1", "custom-mine", true, null]]);
+    await view.type(KEY.enter);
+    expect(done).toEqual([
+      ["provider", "custom-mine", ""],
+      ["model", "m-1", "custom-mine", true, null],
+    ]);
   });
 
   test("Escape and the hint close it", async () => {
