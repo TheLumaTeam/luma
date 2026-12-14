@@ -1,5 +1,6 @@
 import { Box, Text, useInput } from "ink";
 import { useEffect, useRef, useState } from "react";
+import { isTerminalControlInput } from "../hooks/isTerminalControlInput";
 
 import { sessionClient } from "../session";
 import type { ClientMessage, ServerEvent } from "../protocol";
@@ -170,6 +171,7 @@ export function SchedulesMemoryPanel({ section, onClose }: { section: SchedulesM
   }
 
   useInput((input, key) => {
+    if (isTerminalControlInput(input)) return;
     if (key.escape) {
       if (mode !== "list") { setMode("list"); setError(null); }
       else onClose();

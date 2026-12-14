@@ -1,5 +1,6 @@
 import { Box, Text, useInput } from "ink";
 import { useEffect, useRef, useState } from "react";
+import { isTerminalControlInput } from "../hooks/isTerminalControlInput";
 
 import { sessionClient } from "../session";
 import type { ClientMessage, ServerEvent } from "../protocol";
@@ -247,6 +248,7 @@ export function SystemManagementPanel({ section, onClose }: { section: "gateway"
   const deviceSelection = deviceKind !== null;
 
   useInput((input, key) => {
+    if (isTerminalControlInput(input)) return;
     if (key.escape) {
       if (deviceSelection) setDeviceKind(null);
       else if (editing) setEditing(false);

@@ -1,5 +1,6 @@
 import { Box, Text, useInput } from "ink";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { isTerminalControlInput } from "../hooks/isTerminalControlInput";
 
 import { sessionClient } from "../session";
 import type { ClientMessage, ServerEvent } from "../protocol";
@@ -304,6 +305,7 @@ export function ExtensionsManagementPanel({
   }
 
   useInput((input, key) => {
+    if (isTerminalControlInput(input)) return;
     if (key.escape) { cancelStage(); return; }
     if (loading || busy) return;
 

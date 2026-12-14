@@ -1,5 +1,6 @@
 import { Box, Text, useInput } from "ink";
 import { useEffect, useRef, useState } from "react";
+import { isTerminalControlInput } from "../hooks/isTerminalControlInput";
 
 import { sessionClient } from "../session";
 import type { ClientMessage, ServerEvent } from "../protocol";
@@ -133,6 +134,7 @@ export function NotificationSettingsPanel({ onClose }: { onClose: () => void }) 
   }
 
   useInput((input, key) => {
+    if (isTerminalControlInput(input)) return;
     if (key.escape) {
       if (editor) { setEditor(null); setEditorValue(""); }
       else onClose(); // Closing discards the unsaved draft; saving is always explicit.

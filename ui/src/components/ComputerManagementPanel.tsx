@@ -1,5 +1,6 @@
 import { Box, Text, useInput } from "ink";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { isTerminalControlInput } from "../hooks/isTerminalControlInput";
 
 import { theme } from "../theme";
 import { KeyHints } from "./ui/KeyHints";
@@ -199,6 +200,7 @@ export function ComputerManagementPanel({
   }
 
   useInput((input, key) => {
+    if (isTerminalControlInput(input)) return;
     if (key.escape) {
       if (mode === "create-name") {
         setMode("list"); setFormValue(""); setError(null);

@@ -1,5 +1,6 @@
 import { Box, Text, useInput } from "ink";
 import { useEffect, useRef, useState } from "react";
+import { isTerminalControlInput } from "../hooks/isTerminalControlInput";
 
 import { sessionClient } from "../session";
 import type { ClientMessage, ServerEvent } from "../protocol";
@@ -166,6 +167,7 @@ export function GroupsManagementPanel({ section, onClose }: { section: GroupsMan
   }
 
   useInput((input, key) => {
+    if (isTerminalControlInput(input)) return;
     if (key.escape) {
       if (mode === "compose") { setDraft(""); setMode("transcript"); }
       else if (mode === "transcript") { setTranscriptGroup(null); setMessages([]); setMode("list"); }

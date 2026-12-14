@@ -388,7 +388,11 @@ export function CommandPanel({
       }
     }
     if (key.return) {
-      // Enter never acts on an approval or a task.
+      if (id === "tasks" && typeof active?.id === "string") {
+        onOpenTask?.(active.id);
+        return;
+      }
+      // Enter never acts on an approval.
       submit();
       return;
     }
