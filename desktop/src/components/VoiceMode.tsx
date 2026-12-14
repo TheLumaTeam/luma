@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import type { VoiceConversation } from "../renderer/hooks/useVoiceConversation";
 
 const PHASE_LABELS = {
@@ -24,32 +25,58 @@ export function VoiceIcon({ size = 16 }: { size?: number }) {
   );
 }
 
-/** Status, transcript and controls for a live voice conversation, shown above the prompt bar. */
+const STATE_LABELS = {
+  idle: "Ready",
+  listening: "Listening",
+  transcribing: "Transcribing",
+  thinking: "Thinking",
+  speaking: "Speaking",
+  error: "Something went wrong",
+} as const;
+
+function MicIcon({ off }: { off: boolean }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <rect x="9" y="3" width="6" height="11" rx="3" />
+      <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+      {off && <path d="M4 4l16 16" />}
+    </svg>
+  );
+}
+
+/** A live voice conversation, shown above the prompt bar: level orb, one caption, three round controls. */
 export function VoiceStrip({ voice, onOpenVoiceSettings }: { voice: VoiceConversation; onOpenVoiceSettings: () => void }) {
-  const { active, starting, status, turns, error } = voice;
+  const { active, starting, status, muted, turns, error } = voice;
   if (!active && !starting && !error && turns.length === 0) return null;
   const phase = status?.phase ?? "idle";
-  const recent = turns.slice(-2);
+  const state = starting ? "starting" : !active ? "ended" : muted ? "muted" : phase;
+  const label = starting ? "Starting voice mode" : !active ? "Voice mode ended" : muted ? "Muted" : STATE_LABELS[phase];
+  const level = active && !muted ? Math.max(0, Math.min(100, status?.activity ?? 0)) / 100 : 0;
+  const listRef = useRef<HTMLOListElement>(null);
+  const waiting = active && !muted && (phase === "transcribing" || phase === "thinking");
+  useEffect(() => { listRef.current?.scrollTo({ top: listRef.current.scrollHeight }); }, [turns.length, waiting]);
 
   return (
-    <div className="mx-auto mb-2 flex max-w-[860px] flex-col gap-1.5 rounded-lg border border-[var(--luma-border)] bg-[var(--luma-surface-raised)] px-3 py-2 text-[12.5px]" aria-label="Voice mode">
-      <div className="flex items-center gap-2">
-        <span role="status" aria-live="polite" className="font-medium text-[var(--luma-text)]">
-          {starting ? "Starting voice mode…" : active ? PHASE_LABELS[phase] : "Voice mode ended"}
-        </span>
-        {active && <div aria-hidden className="h-1 flex-1 overflow-hidden rounded bg-[var(--luma-border)]"><div className="h-full bg-[var(--luma-accent)] transition-[width] duration-100" style={{ width: `${Math.max(0, Math.min(100, status?.activity ?? 0))}%` }} /></div>}
-        {!active && <span className="flex-1" />}
-        {active && <button type="button" className="luma-inspector-action is-ghost" aria-pressed={status?.muted ?? false} onClick={voice.toggleMute}>{status?.muted ? "Unmute" : "Mute"}</button>}
-        {active && phase === "speaking" && <button type="button" className="luma-inspector-action is-ghost" onClick={voice.interrupt}>Interrupt</button>}
-        {!active && !starting && <button type="button" className="luma-inspector-action is-ghost" onClick={voice.dismiss}>Dismiss</button>}
+    <section className="luma-voice-strip" data-state={state} aria-label="Voice mode">
+      <div className="luma-voice-head">
+      <div className="luma-voice-orb" aria-hidden style={{ "--voice-level": level } as React.CSSProperties}>
+        <i /><i /><i /><i /><i />
       </div>
-      {recent.length > 0 && <ol className="flex flex-col gap-0.5 text-[var(--luma-text-secondary)]" aria-label="Voice transcript">
-        {recent.map((turn, index) => <li key={`${turns.length}-${index}`}><strong>{turn.role === "user" ? "You" : "Luma"}:</strong> {turn.text}</li>)}
+      <div className="luma-voice-body">
+        <span role="status" aria-live="polite" className="luma-voice-state">{label}</span>
+        {error && <p role="alert" className="luma-voice-error">{error} <button type="button" onClick={onOpenVoiceSettings}>Voice settings</button></p>}
+      </div>
+      <div className="luma-voice-actions">
+        {active && <button type="button" className="luma-voice-button" data-on={muted || undefined} aria-pressed={muted} aria-label={muted ? "Unmute microphone" : "Mute microphone"} title={muted ? "Unmute" : "Mute"} onClick={voice.toggleMute}><MicIcon off={muted} /></button>}
+        {active && phase === "speaking" && <button type="button" className="luma-voice-button" aria-label="Stop speaking" title="Stop speaking" onClick={voice.interrupt}><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden><rect x="6" y="6" width="12" height="12" rx="2" /></svg></button>}
+        {active && <button type="button" className="luma-voice-button is-end" aria-label="End voice mode" title="End voice mode" onClick={() => void voice.stop()}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden><path d="M6 6l12 12M18 6L6 18" /></svg></button>}
+        {!active && !starting && <button type="button" className="luma-voice-dismiss" onClick={voice.dismiss}>Dismiss</button>}
+      </div>
+      </div>
+      {(turns.length > 0 || waiting) && <ol ref={listRef} className="luma-voice-bubbles" aria-label="Voice conversation">
+        {turns.map((turn, index) => <li key={`${index}-${turn.role}`} className="luma-voice-bubble" data-role={turn.role}>{turn.text}</li>)}
+        {waiting && <li className="luma-voice-bubble is-pending" data-role="assistant" aria-label="Luma is preparing a reply"><i /><i /><i /></li>}
       </ol>}
-      {error && <p role="alert" className="flex items-center gap-2 text-[var(--luma-danger)]">
-        <span className="flex-1">{error}</span>
-        <button type="button" className="luma-inspector-action is-ghost" onClick={onOpenVoiceSettings}>Voice settings</button>
-      </p>}
-    </div>
+    </section>
   );
 }

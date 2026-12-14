@@ -14,12 +14,15 @@ export function useVoiceConversation(agent: string | null = null) {
   const [turns, setTurns] = useState<VoiceTurn[]>([]);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
+  // Mute shows at once; Core confirms with the next status.
+  const [mutedNow, setMutedNow] = useState<boolean | null>(null);
   const sessionRef = useRef<string | null>(null);
   sessionRef.current = session;
 
   useEffect(() => window.luma.onEvent((event) => {
     if (event.type === "voice_session_status" && event.data.session === sessionRef.current) {
       setStatus(event.data.status);
+      setMutedNow(null);
       if (event.data.status.phase === "error" && event.data.status.message) setError(event.data.status.message);
     } else if (event.type === "voice_turn" && event.data.session === sessionRef.current) {
       setTurns((current) => [...current.slice(-19), event.data.turn]);
@@ -52,6 +55,7 @@ export function useVoiceConversation(agent: string | null = null) {
     if (!active) return;
     setSession(null);
     setStatus(null);
+    setMutedNow(null);
     try {
       await window.luma.stopVoiceSession(active);
     } catch (reason) {
@@ -59,10 +63,14 @@ export function useVoiceConversation(agent: string | null = null) {
     }
   }, []);
 
+  const muted = mutedNow ?? status?.muted ?? false;
   const toggleMute = useCallback(() => {
     const active = sessionRef.current;
-    if (active && status) void window.luma.muteVoiceSession(active, !status.muted);
-  }, [status]);
+    if (!active) return;
+    const next = !muted;
+    setMutedNow(next);
+    void Promise.resolve(window.luma.muteVoiceSession(active, next)).catch((reason: unknown) => { setMutedNow(null); setError(messageOf(reason)); });
+  }, [muted]);
 
   const interrupt = useCallback(() => {
     const active = sessionRef.current;
@@ -71,7 +79,7 @@ export function useVoiceConversation(agent: string | null = null) {
 
   const dismiss = useCallback(() => { setError(""); if (!sessionRef.current) setTurns([]); }, []);
 
-  return { active: session !== null, starting, status, turns, error, start, stop, toggleMute, interrupt, dismiss };
+  return { active: session !== null, starting, status, muted, turns, error, start, stop, toggleMute, interrupt, dismiss };
 }
 
 export type VoiceConversation = ReturnType<typeof useVoiceConversation>;

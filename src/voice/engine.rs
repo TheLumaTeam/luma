@@ -34,6 +34,11 @@ impl Engine {
 
     /// Resolve to an absolute executable path, or `None` when not installed.
     pub fn resolve(&self) -> Option<PathBuf> {
+        // An engine Luma installed itself (Settings > Voice) wins over system ones.
+        let managed = self.managed_path();
+        if managed.is_file() {
+            return Some(managed);
+        }
         for directory in self.hint_dirs {
             let candidate = Path::new(directory).join(self.name);
             if candidate.is_file() {
@@ -41,6 +46,19 @@ impl Engine {
             }
         }
         find_on_path(self.name)
+    }
+
+    /// Where Luma installs this engine for itself: a private environment, so
+    /// nothing is added to the user's PATH.
+    pub fn managed_path(&self) -> PathBuf {
+        engines_dir()
+            .join(self.name)
+            .join(if cfg!(windows) { "Scripts" } else { "bin" })
+            .join(if cfg!(windows) {
+                format!("{}.exe", self.name)
+            } else {
+                self.name.to_owned()
+            })
     }
 
     /// Resolve, or return a descriptive [`VoiceError`] telling the user how to
@@ -68,6 +86,25 @@ impl Engine {
     }
 }
 
+/// Find an executable by name: the usual package-manager folders first (a GUI
+/// app's PATH is short), then PATH.
+pub fn find_program(name: &str) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let extra = [
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+    ]
+    .into_iter()
+    .chain(home.map(|home| home.join(".local").join("bin")));
+    for directory in extra {
+        let candidate = directory.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    find_on_path(name)
+}
+
 fn find_on_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     for directory in std::env::split_paths(&path) {
@@ -82,6 +119,11 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
 /// Root directory that holds downloaded or user-provided local models.
 pub fn voice_data_dir() -> PathBuf {
     config_dir().join("voice")
+}
+
+/// Directory holding engines Luma installed itself, one folder per engine.
+pub fn engines_dir() -> PathBuf {
+    voice_data_dir().join("engines")
 }
 
 /// Directory for STT models (whisper.cpp `ggml-*.bin` files).
@@ -265,7 +307,11 @@ mod tests {
 
     #[test]
     fn missing_engine_produces_an_actionable_error() {
-        let error = Engine::PIPER.require().err().unwrap();
+        let missing = Engine {
+            name: "piper-not-installed-for-tests",
+            hint_dirs: &[],
+        };
+        let error = missing.require().err().unwrap();
         assert_eq!(error.kind, VoiceErrorKind::EngineMissing);
         assert!(error.message.contains("Install"));
     }

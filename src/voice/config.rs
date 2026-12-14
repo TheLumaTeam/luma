@@ -120,6 +120,17 @@ impl VoiceConfig {
         if self.tts_provider.trim().is_empty() {
             self.tts_provider = "system".into();
         }
+        // A chosen Piper voice means Piper speaks. Without this the voice
+        // picker saved the name but macOS `say` kept talking.
+        let has_voice = self
+            .voice
+            .as_deref()
+            .is_some_and(|voice| !voice.trim().is_empty());
+        if has_voice && matches!(self.tts_provider.as_str(), "system" | "say") {
+            self.tts_provider = "piper".into();
+        } else if !has_voice && self.tts_provider == "piper" && self.tts_model.is_none() {
+            self.tts_provider = "system".into();
+        }
     }
 }
 

@@ -283,6 +283,11 @@ impl AudioBackend for ShellAudioBackend {
             "1".to_string(),
             "-t".to_string(),
             request.max_seconds.to_string(),
+            // Write each packet as it arrives. Buffered, the WAV only grows
+            // about once a second, so the live level (and the endpointer)
+            // would update in one-second jumps.
+            "-flush_packets".to_string(),
+            "1".to_string(),
             output.to_string_lossy().into_owned(),
         ]);
 

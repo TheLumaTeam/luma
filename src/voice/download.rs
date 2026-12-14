@@ -24,6 +24,8 @@ const WHISPER: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main
 pub enum DownloadKind {
     SttModel,
     TtsVoice,
+    /// A speech engine program (Piper), installed into Luma's own folder.
+    TtsEngine,
 }
 
 /// One downloadable item: every file lands in the kind's directory.
@@ -77,6 +79,15 @@ pub const CATALOG: &[Spec] = &[
         approx_bytes: 148 * MB,
         base_url: WHISPER,
         files: &["ggml-base.bin"],
+    },
+    Spec {
+        id: "engine-piper",
+        kind: DownloadKind::TtsEngine,
+        title: "Piper speech engine",
+        description: "Needed to speak with the voices below. Installed privately for Luma with Python's pip; nothing is added to your PATH.",
+        approx_bytes: 60 * MB,
+        base_url: "",
+        files: &[],
     },
     Spec {
         id: "piper-en_US-lessac-medium",
@@ -145,11 +156,15 @@ pub fn directory(settings: &VoiceConfig, kind: DownloadKind) -> PathBuf {
             .as_ref()
             .map(PathBuf::from)
             .unwrap_or_else(engine::tts_voice_dir),
+        DownloadKind::TtsEngine => engine::engines_dir().join("piper"),
     }
 }
 
 impl Spec {
     pub fn is_installed(&self, dir: &Path) -> bool {
+        if self.kind == DownloadKind::TtsEngine {
+            return engine::Engine::PIPER.resolve().is_some();
+        }
         self.files.iter().all(|file| dir.join(file).is_file())
     }
 
@@ -180,6 +195,10 @@ pub async fn download(
     cancel: &CancellationToken,
     mut progress: impl FnMut(u64, u64) + Send,
 ) -> Result<(), VoiceError> {
+    if spec.kind == DownloadKind::TtsEngine {
+        progress(0, spec.approx_bytes);
+        return install_piper(dir, cancel).await;
+    }
     tokio::fs::create_dir_all(dir).await.map_err(|error| {
         VoiceError::other(format!("Could not create {}: {error}", dir.display()))
     })?;
@@ -221,6 +240,109 @@ pub async fn download(
             }
             Err(error)
         }
+    }
+}
+
+/// Run `program args...`, failing with the tail of its output. Dropped (and
+/// so killed) when `cancel` fires.
+async fn run_step(
+    program: &Path,
+    args: &[&std::ffi::OsStr],
+    cancel: &CancellationToken,
+) -> Result<(), VoiceError> {
+    let child = tokio::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| {
+            VoiceError::other(format!("Could not run {}: {error}", program.display()))
+        })?;
+    let output = tokio::select! {
+        _ = cancel.cancelled() => return Err(VoiceError::cancelled("Install cancelled")),
+        output = child.wait_with_output() => output
+            .map_err(|error| VoiceError::other(format!("{} failed: {error}", program.display())))?,
+    };
+    if output.status.success() {
+        return Ok(());
+    }
+    let text = String::from_utf8_lossy(&output.stderr);
+    let tail: Vec<&str> = text.lines().rev().take(4).collect();
+    let tail = tail.into_iter().rev().collect::<Vec<_>>().join(" ");
+    Err(VoiceError::other(format!(
+        "{} exited with {}: {tail}",
+        program.display(),
+        output.status
+    )))
+}
+
+/// Install Piper into its own virtual environment at `dir`, using `uv` when
+/// it is available and Python's `venv` + `pip` otherwise.
+async fn install_piper(dir: &Path, cancel: &CancellationToken) -> Result<(), VoiceError> {
+    use std::ffi::OsStr;
+    if let Some(parent) = dir.parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(|error| {
+            VoiceError::other(format!("Could not create {}: {error}", parent.display()))
+        })?;
+    }
+    // Start clean so a half-finished earlier attempt cannot look installed.
+    let _ = tokio::fs::remove_dir_all(dir).await;
+
+    let python = if cfg!(windows) {
+        dir.join("Scripts").join("python.exe")
+    } else {
+        dir.join("bin").join("python")
+    };
+    let result = if let Some(uv) = engine::find_program("uv") {
+        run_step(&uv, &[OsStr::new("venv"), dir.as_os_str()], cancel).await?;
+        run_step(
+            &uv,
+            &[
+                OsStr::new("pip"),
+                OsStr::new("install"),
+                OsStr::new("--python"),
+                python.as_os_str(),
+                OsStr::new("piper-tts"),
+            ],
+            cancel,
+        )
+        .await
+    } else if let Some(system_python) = engine::find_program("python3") {
+        run_step(
+            &system_python,
+            &[OsStr::new("-m"), OsStr::new("venv"), dir.as_os_str()],
+            cancel,
+        )
+        .await?;
+        run_step(
+            &python,
+            &[
+                OsStr::new("-m"),
+                OsStr::new("pip"),
+                OsStr::new("install"),
+                OsStr::new("--disable-pip-version-check"),
+                OsStr::new("piper-tts"),
+            ],
+            cancel,
+        )
+        .await
+    } else {
+        Err(VoiceError::other(
+            "Installing Piper needs Python 3 (or uv). Install one, then try again.",
+        ))
+    };
+    if result.is_err() || !engine::Engine::PIPER.managed_path().is_file() {
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+    result?;
+    if engine::Engine::PIPER.managed_path().is_file() {
+        Ok(())
+    } else {
+        Err(VoiceError::other(
+            "Piper installed, but its `piper` program was not found.",
+        ))
     }
 }
 
@@ -289,6 +411,11 @@ mod tests {
         let mut ids = std::collections::HashSet::new();
         for spec in CATALOG {
             assert!(ids.insert(spec.id), "duplicate id {}", spec.id);
+            if spec.kind == DownloadKind::TtsEngine {
+                // Installed by a fixed command, never from a URL a client names.
+                assert!(spec.files.is_empty() && spec.base_url.is_empty());
+                continue;
+            }
             assert!(spec.base_url.starts_with("https://") && spec.base_url.ends_with('/'));
             assert!(!spec.files.is_empty());
             for file in spec.files {
@@ -329,7 +456,8 @@ mod tests {
         let items = list(&settings);
         let installed: Vec<_> = items
             .iter()
-            .filter(|item| item.installed)
+            // The engine's state depends on this computer, not the folders.
+            .filter(|item| item.installed && item.kind != DownloadKind::TtsEngine)
             .map(|item| item.id.as_str())
             .collect();
         assert_eq!(installed, ["whisper-base.en"]);

@@ -90,7 +90,7 @@ export function VoicePanel() {
     </div>
     {error && <p role="alert" className="mb-3 text-[12.5px] text-[var(--luma-danger)]">{error}</p>}
 
-    <div className="luma-settings-subheading mt-5"><h3>Download models and voices</h3><p>Downloaded once from the internet, then used offline. Files are saved on this computer.</p></div>
+    <div className="luma-settings-subheading mt-5"><h3>Models, voices and engines</h3><p>Downloaded once from the internet, then used offline. Files are saved on this computer.</p></div>
     <div className="luma-settings-record-list">
       {downloads.map((item) => {
         const current = progress[item.id];
@@ -112,7 +112,7 @@ export function VoicePanel() {
             ? <span className="text-[var(--luma-text-muted)]">Installed</span>
             : active
               ? <button type="button" className="luma-inspector-action is-ghost" onClick={() => void window.luma.cancelVoiceDownload(item.id)}>Cancel</button>
-              : <button type="button" className="luma-inspector-action" onClick={() => void startDownload(item.id)}>{current?.state === "failed" ? "Retry" : "Download"}</button>}
+              : <button type="button" className="luma-inspector-action" onClick={() => void startDownload(item.id)}>{current?.state === "failed" ? "Retry" : item.kind === "tts_engine" ? "Install" : "Download"}</button>}
         </div>;
       })}
     </div>

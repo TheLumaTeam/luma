@@ -141,6 +141,26 @@ struct SessionState {
     /// Cancel for the current turn (speech/agent/tts), superseded on barge-in.
     turn_cancel: tokio_util::sync::CancellationToken,
     history: Vec<Turn>,
+    /// The phase last reported, so a mute change can be announced at once.
+    phase: std::cell::Cell<SessionPhase>,
+    status_tx: mpsc::Sender<SessionStatus>,
+}
+
+impl SessionState {
+    /// Mute or unmute and tell the client immediately, instead of waiting for
+    /// the next phase change.
+    fn apply_mute(&mut self, muted: bool) {
+        if self.muted == muted {
+            return;
+        }
+        self.muted = muted;
+        let _ = self.status_tx.try_send(SessionStatus {
+            phase: self.phase.get(),
+            muted,
+            activity: 0,
+            message: None,
+        });
+    }
 }
 
 impl VoiceSession {
@@ -159,6 +179,8 @@ impl VoiceSession {
             run_cancel: run_cancel.clone(),
             turn_cancel,
             history: Vec::new(),
+            phase: std::cell::Cell::new(SessionPhase::Listening),
+            status_tx: status_tx.clone(),
         }));
 
         // This VoiceSession owns a Runtime handle by being designed for an
@@ -191,7 +213,7 @@ impl VoiceSession {
     }
 
     pub async fn set_muted(&self, muted: bool) {
-        self.state.lock().await.muted = muted;
+        self.state.lock().await.apply_mute(muted);
     }
 
     pub async fn is_muted(&self) -> bool {
@@ -225,7 +247,7 @@ pub struct VoiceController {
 
 impl VoiceController {
     pub async fn set_muted(&self, muted: bool) {
-        self.state.lock().await.muted = muted;
+        self.state.lock().await.apply_mute(muted);
     }
 
     pub async fn is_muted(&self) -> bool {
@@ -250,6 +272,7 @@ impl VoiceController {
 }
 
 async fn status(state: &SessionState, phase: SessionPhase, activity: u8) -> SessionStatus {
+    state.phase.set(phase);
     SessionStatus {
         phase,
         muted: state.muted,
@@ -340,11 +363,22 @@ async fn run_loop_with(
         // Record for the window, but notice a recorder that dies at once.
         // Keep recording until the speaker has talked and then gone quiet.
         let started_at = tokio::time::Instant::now();
+        let mut muted_mid_capture = false;
         let mut endpointer = Endpointer::new(settings.silence_timeout);
         let mut tail = PcmTail::new(capture.output.clone());
         while !capture.has_exited() {
             tokio::time::sleep(Duration::from_millis(CHUNK_MS)).await;
             let samples = tail.read_new();
+            if !samples.is_empty() && !state.lock().await.muted {
+                // Live microphone level for the client's visualiser; a full
+                // queue just drops a frame.
+                let _ = status_tx.try_send(SessionStatus {
+                    phase: SessionPhase::Listening,
+                    muted: false,
+                    activity: level_of(&samples),
+                    message: None,
+                });
+            }
             if !samples.is_empty()
                 && endpointer.feed(&samples, samples_to_ms(samples.len(), settings.sample_rate))
             {
@@ -353,8 +387,16 @@ async fn run_loop_with(
             if !endpointer.speech_started() && started_at.elapsed() >= NO_SPEECH_WAIT {
                 break;
             }
-            if state.lock().await.run_cancel.is_cancelled() {
-                break;
+            {
+                let guard = state.lock().await;
+                if guard.run_cancel.is_cancelled() {
+                    break;
+                }
+                // Muting stops the recording right away and discards it.
+                if guard.muted {
+                    muted_mid_capture = true;
+                    break;
+                }
             }
         }
         let (capture, finished) = tokio::task::spawn_blocking(move || {
@@ -376,6 +418,11 @@ async fn run_loop_with(
             )
             .await;
             break;
+        }
+
+        if muted_mid_capture {
+            let _ = std::fs::remove_file(&capture.output);
+            continue;
         }
 
         // Transcribe.
@@ -408,7 +455,9 @@ async fn run_loop_with(
             .ok();
 
         // Build a fresh per-turn cancellation so a barge-in can supersede it.
-        let turn_cancel = tokio_util::sync::CancellationToken::new();
+        // A child of the session's token, so stopping the session also stops
+        // the speech and the pending model reply of the current turn.
+        let turn_cancel = state.lock().await.run_cancel.child_token();
         {
             let mut guard = state.lock().await;
             guard.turn_cancel = turn_cancel.clone();
@@ -501,6 +550,17 @@ async fn wait_for_speech(state: &Arc<tokio::sync::Mutex<SessionState>>) -> bool 
 const CHUNK_MS: u64 = 100;
 /// Give up on an utterance when nobody starts speaking for this long.
 const NO_SPEECH_WAIT: Duration = Duration::from_secs(10);
+
+/// Microphone level as 0..=100, from the RMS of 16-bit samples. Speech sits
+/// around 1000-6000, so that range fills the scale.
+fn level_of(samples: &[i16]) -> u8 {
+    if samples.is_empty() {
+        return 0;
+    }
+    let energy: f64 = samples.iter().map(|s| f64::from(*s).powi(2)).sum();
+    let rms = (energy / samples.len() as f64).sqrt();
+    ((rms / 4000.0).sqrt().min(1.0) * 100.0) as u8
+}
 
 fn samples_to_ms(samples: usize, sample_rate: u32) -> u32 {
     (samples as u64 * 1000 / u64::from(sample_rate.max(1))) as u32
@@ -670,11 +730,25 @@ async fn speak_reply(
             noise_scale: 0.6,
             output: Some(output.clone()),
         };
-        let synth = settings.tts.synthesize(&request);
-        let audio = match synth {
-            Ok(path) => path,
-            Err(_) => continue,
+        // Synthesis blocks (it runs `say` or Piper), so it runs on a blocking
+        // thread and is abandoned the moment the turn is cancelled.
+        let tts = settings.tts.clone();
+        let synthesis = tokio::task::spawn_blocking(move || tts.synthesize(&request));
+        let synth = tokio::select! {
+            _ = cancel.cancelled() => {
+                let _ = std::fs::remove_file(&output);
+                return;
+            }
+            result = synthesis => result,
         };
+        let audio = match synth {
+            Ok(Ok(path)) => path,
+            _ => continue,
+        };
+        if cancel.is_cancelled() {
+            let _ = std::fs::remove_file(&audio);
+            return;
+        }
         let playback = backend.play(&audio).ok();
         // Poll playback so barge-in can stop mid-sentence.
         if let Some(mut playback) = playback {
@@ -683,7 +757,7 @@ async fn speak_reply(
                     playback.stop();
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(30));
+                tokio::time::sleep(Duration::from_millis(30)).await;
             }
         } else if cancel.is_cancelled() {
             break;
