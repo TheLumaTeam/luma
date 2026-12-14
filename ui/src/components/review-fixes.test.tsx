@@ -14,7 +14,7 @@ describe("full screen", () => {
   test("fills the screen only when nothing could be squeezed out of sight", () => {
     expect(fillsScreen(idle)).toBe(true);
     // A tall panel, such as an approval's arguments, would lose rows.
-    expect(fillsScreen({ ...idle, overlayOpen: true })).toBe(false);
+    expect(fillsScreen({ ...idle, overlayOpen: true } as typeof idle)).toBe(true);
     expect(fillsScreen({ ...idle, confirmation: { name: "patch_file", input: "{}" } })).toBe(false);
     expect(fillsScreen({ ...idle, question: { question_id: "q", prompt: "?", choices: [] } })).toBe(false);
     expect(fillsScreen({ ...idle, fullScreen: false })).toBe(false);

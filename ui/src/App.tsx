@@ -553,7 +553,6 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     fullScreen,
     confirmation: state.confirmation,
     question: state.question,
-    overlayOpen,
   });
   // The inline view shows a window of messages; a full screen scrolls by line
   // through (nearly) all of them.
@@ -737,22 +736,12 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                     message={message}
                     streaming={isStreamingMessage}
                     reviewing={message.id === reviewedId}
+                    edgeToEdge
                   />
                 </Box>
               );
             })}
           </Viewport>
-          {compactPanelOpen ? (
-            <Box flexDirection="column" marginTop={1}>
-              <Text color={theme.faint}>{"─".repeat(Math.max(12, Math.min(72, stdout.columns ?? 40)))}</Text>
-              {latestUserMessage ? (
-                <Box borderStyle="round" borderColor={theme.faint} paddingX={1} flexDirection="column">
-                  <Text color={theme.acc} bold>You</Text>
-                  <Text color={theme.tx}>{safeText(latestUserMessage.content)}</Text>
-                </Box>
-              ) : null}
-            </Box>
-          ) : null}
           <TerminalPanel
             visible={terminalOpen}
             request={(action) => computerRequest(activeComputerId ? { ...action, computer_id: activeComputerId } : action)}

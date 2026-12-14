@@ -15,9 +15,12 @@ async function show(role: Role, content: string) {
 }
 
 describe("Message", () => {
-  test("your messages carry no speaker label or border", async () => {
+  test("your messages use horizontal separators without side borders or a speaker label", async () => {
     const shown = await show("user", "Fix the paused tasks.");
-    expect(shown.trim()).toBe("Fix the paused tasks.");
+    expect(shown).toContain("─");
+    expect(shown).not.toMatch(/[│╭╮╰╯]/);
+    expect(shown).toContain("Fix the paused tasks.");
+    expect(shown).not.toContain("USER");
   });
   test("replies carry no speaker label", async () => {
     const shown = await show("assistant", "I will trace it.");

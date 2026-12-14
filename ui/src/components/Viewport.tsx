@@ -6,21 +6,20 @@ import type { UiState } from "../state";
 
 /**
  * Whether the chat may take the full screen. A full screen has no scrollback
- * and a fixed height, so anything tall (an approval, a question, a panel's
- * details) would lose rows. Those are shown on the normal screen.
+ * and a fixed height. Panels can occupy the bottom of the screen while the
+ * transcript keeps the remaining space; approvals and questions still use
+ * the normal screen because they need their full details visible.
  */
 export function fillsScreen({
   fullScreen,
   confirmation,
   question,
-  overlayOpen,
 }: {
   fullScreen: boolean;
   confirmation: UiState["confirmation"];
   question: UiState["question"];
-  overlayOpen: boolean;
 }): boolean {
-  return fullScreen && !confirmation && !question && !overlayOpen;
+  return fullScreen && !confirmation && !question;
 }
 
 export type ViewportSize = { view: number; content: number };

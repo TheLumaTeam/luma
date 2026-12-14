@@ -4,6 +4,7 @@ import { memo } from "react";
 import { splitChatPrompt } from "../../../shared/attachments";
 import type { Message as MessageType } from "../state";
 import { theme } from "../theme";
+import { PAD } from "./ui/layout";
 import { Markdown } from "./Markdown";
 import { ReviewedDiff } from "./ReviewedDiff";
 import { ToolRun } from "./ToolRun";
@@ -16,6 +17,8 @@ type Props = {
   streaming?: boolean;
   /** This is the change an approval is asking about. */
   reviewing?: boolean;
+  /** Extend user-message separators to the terminal edges. */
+  edgeToEdge?: boolean;
 };
 
 /** The path and diff of a proposed change. */
@@ -51,13 +54,23 @@ export const Message = memo(function Message({
   message,
   streaming = false,
   reviewing = false,
+  edgeToEdge = false,
 }: Props) {
   switch (message.role) {
     case "user": {
       // Attached files go to the model, not onto the screen.
       const attached = splitChatPrompt(message.content);
       return (
-        <Box flexDirection="column" marginTop={1}>
+        <Box
+          flexDirection="column"
+          marginTop={1}
+          marginX={edgeToEdge ? -PAD : 0}
+          paddingX={edgeToEdge ? PAD : 0}
+          borderStyle="single"
+          borderLeft={false}
+          borderRight={false}
+          borderColor={theme.dim}
+        >
           <Markdown content={attached ? attached.text : message.content} tone="user" />
           {attached ? (
             <Text wrap="truncate-end" color={theme.dim}>
