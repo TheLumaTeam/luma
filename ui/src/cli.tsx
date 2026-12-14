@@ -1595,7 +1595,7 @@ export async function runCli(argv: string[]) {
     .description("Send a one-shot prompt to Luma")
     .action(ask);
 
-  program.command("setup").description("Setup Luma").action(setup);
+  program.command("setup").description("Choose your model provider, API key, model and workspace").action(setup);
 
   await program.parseAsync(argv, { from: "user" });
 }

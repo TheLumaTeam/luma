@@ -1,39 +1,41 @@
 import chalk from "chalk";
-import * as inquirer from "@inquirer/prompts";
-import ora from "ora";
+import { spawn } from "bun";
+import { getBinary } from "./server";
 
-async function getName() {
-  return await inquirer.input({
-    message: "What should we call you?",
-  });
-}
-
+/**
+ * `luma setup`: runs the core's setup (your name, model provider, API key,
+ * model with a connection test, and default workspace) on this terminal.
+ * The core owns the questions so the installer and this command stay in step.
+ */
 export async function setup() {
   if (!process.stdin.isTTY || process.env.CI) {
-    console.log("Running in a non-TTY terminal/CI. Exiting...");
+    console.log("Setup needs an interactive terminal. Run `luma setup` from one.");
+    process.exitCode = 1;
     return;
   }
 
-  const poster = `
-    __                         
-   / /   __  ______ ___  ____ _
-  / /   / / / / __ \`__ \\/ __ \`/
- / /___/ /_/ / / / / / / /_/ / 
-/_____/\\__,_/_/ /_/ /_/\\__,_/  
-`;
-  console.log(chalk.blue(poster));
+  console.log(chalk.green("Welcome to Luma! Let's get you set up.\n"));
 
-  console.log(chalk.green("Welcome to Luma!"));
+  let code: number;
+  try {
+    const child = spawn([getBinary(), "setup"], {
+      stdin: "inherit",
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+    code = await child.exited;
+  } catch {
+    console.error(
+      chalk.red("Can't find the `luma-core` executable. If it isn't in PATH, set LUMA_BINARY to its location."),
+    );
+    process.exitCode = 1;
+    return;
+  }
 
-  console.log("Let's guide you through this setup");
-
-  const spinner = ora("Running the setup...").start();
-
-  await Bun.sleep(900);
-
-  spinner.stop();
-
-  const name = await getName();
-
-  console.log(name);
+  if (code !== 0) {
+    console.error(chalk.red("\nSetup did not finish. Run `luma setup` to try again."));
+    process.exitCode = code;
+    return;
+  }
+  console.log(chalk.green("\nSetup complete. Run `luma` to start."));
 }

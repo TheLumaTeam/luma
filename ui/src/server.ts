@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 
 let serverProcess: Subprocess | null = null;
 
-function getBinary() {
+export function getBinary() {
   // An explicit override is useful for packaged installs and test builds.
   if (process.env.LUMA_BINARY) return process.env.LUMA_BINARY;
 
