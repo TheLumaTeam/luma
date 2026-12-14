@@ -96,6 +96,15 @@ describe("native bridge: terminals", () => {
 });
 
 describe("native bridge: desktop integrations", () => {
+  test("computer requests use the correlated Core protocol", async () => {
+    const f = fake({ core_request: { type: "computer_result", data: { result: { ok: true } } } });
+    expect(await f.luma.computerRequest({ action: "computers" })).toEqual({ ok: true });
+    expect(f.calls).toEqual([{
+      command: "core_request",
+      args: { message: { type: "computer_request", data: { request_id: expect.any(String), action: { action: "computers" } } } },
+    }]);
+  });
+
   test("cache, settings, skills, core, gateway and window methods map to native commands", async () => {
     const f = fake();
     await f.luma.getCacheDirectory();

@@ -74,6 +74,14 @@ const PATH_KEYS = ["path", "file_path", "filePath", "target", "directory", "dir"
 
 export const FIXED: Record<string, string> = {
   run_command: "Ran a command",
+  computer_inspect: "Inspected the Luma Computer",
+  computer_control: "Operated the Luma Computer",
+  delete_file: "Deleted a file",
+  move_file: "Moved a file",
+  git_commit: "Committed the changes",
+  git_stash: "Stashed the changes",
+  git_switch: "Switched branches",
+  run_checks: "Ran project checks",
   save_memory: "Saved a note",
   recall_memory: "Checked notes",
   set_my_role: "Updated its role",

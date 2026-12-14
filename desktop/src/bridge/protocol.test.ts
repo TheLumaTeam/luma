@@ -112,7 +112,7 @@ describe("protocol bridge", () => {
     for (const [, name, channel] of preload.matchAll(/^\s{2}(\w+):[^\n]*?(?:\n\s+)?invoke\("(luma:[\w-]+)"/gm)) {
       const start = main.indexOf(`"${channel}"`);
       const body = main.slice(start, main.indexOf("handleIpc(", start + 10));
-      if (/requestLuma|sendToLuma|browserRequest/.test(body) && !(name in luma)) missing.push(name);
+      if (name !== "computerRequest" && /requestLuma|sendToLuma|browserRequest/.test(body) && !(name in luma)) missing.push(name);
     }
     expect(missing).toEqual([]);
   });

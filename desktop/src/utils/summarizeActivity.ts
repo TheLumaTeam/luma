@@ -15,6 +15,8 @@ const SEARCH: Phrase = { doing: "Searching the web", done: (count) => (count ===
 const FILES: Phrase = { doing: "Looking through files", done: (count) => `Looked through files ${count === 1 ? "once" : `${count} times`}` };
 const EDITS: Phrase = { doing: "Editing files", done: (count) => `Made ${plural(count, "file change")}` };
 const COMMANDS: Phrase = { doing: "Running a command", done: (count) => `Ran ${plural(count, "command")}` };
+const COMPUTER_READ = repeated("Inspecting the Luma Computer", "Inspected the Luma Computer");
+const COMPUTER_WRITE: Phrase = { doing: "Working in the Luma Computer", done: (count) => `Made ${plural(count, "change")} in the Luma Computer` };
 const CODE = repeated("Studying the code", "Studied the code");
 const GIT_READ = repeated("Checking the changes", "Checked the changes");
 const GIT_WRITE = repeated("Updating the changes", "Updated the changes");
@@ -49,6 +51,8 @@ export const PHRASES: Record<string, Phrase> = {
   read_file: FILES, list_directory: FILES, search_files: FILES, find_files: FILES, file_metadata: FILES,
   write_file: EDITS, patch_file: EDITS,
   run_command: COMMANDS,
+  computer_inspect: COMPUTER_READ, computer_control: COMPUTER_WRITE,
+  delete_file: EDITS, move_file: EDITS, git_commit: GIT_WRITE, git_stash: GIT_WRITE, git_switch: GIT_WRITE, run_checks: COMMANDS,
   analyze_codebase: CODE, inspect_project: CODE, find_symbols: CODE, find_references: CODE, find_todos: CODE, count_lines: CODE,
   git_status: GIT_READ, git_diff: GIT_READ, git_log: GIT_READ, git_show: GIT_READ, git_blame: GIT_READ, git_branches: GIT_READ, git_changes: GIT_READ,
   git_stage: GIT_WRITE, git_unstage: GIT_WRITE, git_revert: GIT_WRITE,
