@@ -28,6 +28,7 @@ import { VoicePanel } from "./components/VoicePanel";
 import { VoiceIcon, VoiceStrip } from "./components/VoiceMode";
 import { useVoiceConversation } from "./renderer/hooks/useVoiceConversation";
 import PagesView from "./components/PagesView";
+import ComputerPanel from "./components/ComputerPanel";
 
 import type { SetupConfig, SetupModel, SetupProvider } from "./stores/setupStore";
 import { useSetupStore } from "./stores/setupStore";
@@ -1632,7 +1633,7 @@ function Sidebar({ mode, onOpenChat, onOpenTeammates, onProjectFolderChange, tea
       </div>
       <nav className="luma-primary-switcher no-drag" aria-label="Luma workspace" data-mode={mode === "teammates" ? "teammates" : "code"}>
         <span className="luma-primary-switcher-indicator" aria-hidden="true" />
-        <button type="button" aria-current={mode !== "teammates" ? "page" : undefined} data-active={mode !== "teammates"} onClick={onOpenChat}>
+        <button type="button" aria-current={mode === "agent" || mode === "ide" ? "page" : undefined} data-active={mode === "agent" || mode === "ide"} onClick={onOpenChat}>
           <svg className="luma-primary-switcher-code-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m8 8-4 4 4 4M16 8l4 4-4 4M14 5l-4 14" /></svg>
           Code
         </button>
@@ -3405,7 +3406,7 @@ function IDEView({
   );
 }
 
-type CodeInspectorTab = "changes" | "history" | "branches" | "files" | "terminal";
+type CodeInspectorTab = "changes" | "history" | "branches" | "files" | "terminal" | "computer";
 
 function EmbeddedTerminal({ workspacePath }: { workspacePath: string }) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -3536,7 +3537,7 @@ function CodeInspector({ workspacePath, onOpenFile }: {
   const [refreshKey, setRefreshKey] = useState(0);
   const [diffRefreshVersion, setDiffRefreshVersion] = useState(0);
   const tabButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const tabs = ["changes", "history", "branches", "files", "terminal"] as const;
+  const tabs = ["changes", "history", "branches", "files", "terminal", "computer"] as const;
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -3704,7 +3705,7 @@ function CodeInspector({ workspacePath, onOpenFile }: {
       </> : tab === "files" ? <>
         <div className="luma-inspector-summary"><div className="min-w-0 flex-1"><strong>Workspace files</strong><span title={workspacePath}>{workspacePath || "No workspace selected"}</span></div><button type="button" onClick={() => setRefreshKey((value) => value + 1)} title="Refresh files">↻</button></div>
         <div className="luma-inspector-file-tree">{treeLoading ? <p className="luma-inspector-empty" role="status">Loading files…</p> : error && tree.length === 0 ? <p className="luma-inspector-empty">Files could not be loaded. Check the error above and try refreshing.</p> : tree.length ? <WorkspaceTree nodes={tree} selectedFile={null} onFileSelect={onOpenFile} /> : <p className="luma-inspector-empty">No files found.</p>}</div>
-      </> : <EmbeddedTerminal workspacePath={workspacePath} />}
+      </> : tab === "terminal" ? <EmbeddedTerminal workspacePath={workspacePath} /> : <ComputerPanel />}
       </div>
     </aside>
   );
@@ -4722,7 +4723,10 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
                       onClick={() => void perform(() => saveAgentConfiguration({ ...selectedAgent.configuration, auto_mode: !selectedAgent.configuration.auto_mode }))}
                     ><FastForwardIcon /></button>
                     <span className="luma-teammate-composer-shortcut">{sendHint(sendWithEnter)}</span>
-                    {activeComposerTaskId && !hasMentionRoute && <button type="button" aria-label="Stop current task" title="Stop current task" disabled={busy || stoppingTaskId === activeComposerTaskId || cancellingTasks.includes(activeComposerTaskId)} onClick={() => {
+                    {chatPrompt.trim() || chatAttachments.length > 0 ? (
+                    <button type="submit" aria-label="Send message" title={hasMentionRoute ? "Route task to mentioned teammate(s)" : "Send message"} disabled={busy || sendingMessage || (!chatPrompt.trim() && chatAttachments.length === 0) || (!hasMentionRoute && (selectedAgent.status === "stopped" || selectedAgent.status === "paused"))} className="luma-teammate-send h-7 w-7 shrink-0"><SendIcon /></button>
+                    ) : activeComposerTaskId && !hasMentionRoute ? (
+                      <button type="button" aria-label="Stop current task" title="Stop current task" disabled={busy || stoppingTaskId === activeComposerTaskId || cancellingTasks.includes(activeComposerTaskId)} onClick={() => {
                       const taskId = activeComposerTaskId;
                       setStoppingTaskId(taskId);
                       void perform(async () => {
@@ -4730,9 +4734,7 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
                         setCancellingTasks((current) => current.includes(taskId) ? current : [...current, taskId]);
                         await refresh();
                       }).finally(() => setStoppingTaskId(null));
-                    }} className="luma-teammate-stop h-7 w-7 shrink-0" ><StopIcon /></button>}
-                    {chatPrompt.trim() || chatAttachments.length > 0 ? (
-                    <button type="submit" aria-label="Send message" title={hasMentionRoute ? "Route task to mentioned teammate(s)" : "Send message"} disabled={busy || sendingMessage || (!chatPrompt.trim() && chatAttachments.length === 0) || (!hasMentionRoute && (selectedAgent.status === "stopped" || selectedAgent.status === "paused"))} className="luma-teammate-send h-7 w-7 shrink-0"><SendIcon /></button>
+                    }} className="luma-teammate-stop h-7 w-7 shrink-0" ><StopIcon /></button>
                     ) : voice.active ? (
                       <button type="button" aria-label="End voice mode" title="End voice mode" onClick={() => void voice.stop()} className="luma-teammate-send h-7 w-7 shrink-0"><StopIcon /></button>
                     ) : (
@@ -4879,7 +4881,7 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
           </div> : inspectorTab === "inbox" ? <div id="teammate-inspector-panel" role="tabpanel" aria-labelledby={`teammate-inspector-tab-${inspectorTab}`} tabIndex={0} className="luma-teammate-inspector-body">
             <section>
               <div className="luma-inbox-heading">
-                <h3 className="is-attention">Needs your attention</h3>
+                <h3 className={inboxCount > 0 ? "is-attention" : undefined}>{inboxCount > 0 ? "Needs your attention" : "Inbox"}</h3>
                 <div className="luma-inbox-scope" role="group" aria-label="Show failed and finished work from">
                   <button type="button" aria-pressed={inboxScope === "mine"} onClick={() => setInboxScope("mine")}>This teammate</button>
                   <button type="button" aria-pressed={inboxScope === "all"} onClick={() => setInboxScope("all")}>All</button>

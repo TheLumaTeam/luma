@@ -168,7 +168,7 @@ export function TeammatesManager({
   const polling = useRef(false);
   const rootElement = useRef<DOMElement>(null);
   const chatInputAction = useRef<DOMElement>(null);
-  const chatWindowSize = Math.max(5, (stdout.rows || 24) - 12);
+  const chatWindowSize = Math.max(5, Math.min(8, (stdout.rows || 24) - 12));
   const chatEnd =
     chatOffset > 0
       ? Math.max(0, chatLines.length - chatOffset)
@@ -635,6 +635,31 @@ export function TeammatesManager({
               ? "Task cancelled."
               : "Cancellation requested…",
         },
+      ]);
+    } catch (reason) {
+      setError(userError(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function approveActiveTask() {
+    const taskId = activeTaskId;
+    if (!taskId || busy || taskStatus !== "waiting_for_approval") return;
+    setBusy(true);
+    setError("");
+    try {
+      const requestId = randomUUID();
+      await request(
+        client,
+        { type: "task_approve", data: { request_id: requestId, id: taskId } },
+        "approval_resolved",
+        requestId,
+      );
+      setTaskStatus("running");
+      setChatLines((lines) => [
+        ...lines,
+        { id: randomUUID(), role: "status", content: "Approval granted. Resuming task…" },
       ]);
     } catch (reason) {
       setError(userError(reason));
@@ -1374,6 +1399,7 @@ export function TeammatesManager({
             else questionChoices.highlight(index);
           }}
           onCancelTask={() => void cancelActiveTask()}
+          onApproveTask={() => void approveActiveTask()}
           onToggle={toggleRun}
         />
       ) : null}

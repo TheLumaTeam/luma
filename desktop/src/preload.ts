@@ -48,6 +48,7 @@ contextBridge.exposeInMainWorld("luma", {
   readWorkspaceFile: (path: string) => invoke("luma:read-workspace-file", path),
   chooseChatAttachments: (): Promise<ChatAttachment[]> => invoke("luma:choose-chat-attachments"),
   writeWorkspaceFile: (path: string, content: string) => invoke("luma:write-workspace-file", path, content),
+  computerRequest: (action: Record<string, unknown>) => invoke("luma:computer-request", action),
   getAgents: (): Promise<AgentRecord[]> => invoke("luma:get-agents"),
   createAgent: (input: { name: string; description?: string | null; kind: AgentKind; configuration?: AgentConfiguration; welcome?: boolean }): Promise<AgentRecord> => invoke("luma:create-agent", input),
   deleteAgent: (id: string): Promise<boolean> => invoke("luma:delete-agent", id),

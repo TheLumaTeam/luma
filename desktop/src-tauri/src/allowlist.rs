@@ -21,6 +21,7 @@ pub fn reply_for(message_type: &str) -> Option<(&'static str, Duration)> {
         "history_list" => "history_list",
         "get_commands" => "commands",
         "run_command" => "command_output",
+        "computer_request" => "computer_result",
         "agents_list" => "agents",
         "agent_create" | "agent_update" | "agent_set_status" => "agent_saved",
         "agent_delete" => "agent_deleted",
@@ -31,6 +32,7 @@ pub fn reply_for(message_type: &str) -> Option<(&'static str, Duration)> {
         | "task_answer_question"
         | "task_retry"
         | "task_rename" => "task_saved",
+        "task_approve" => "approval_resolved",
         "task_delete" => "task_deleted",
         "task_actions_list" => "task_actions",
         "task_actions_reconcile" => "task_actions_reconciled",

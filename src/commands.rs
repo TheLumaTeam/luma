@@ -224,6 +224,48 @@ pub fn registry() -> Vec<CommandDescriptor> {
             None,
         ),
         (
+            "notifications",
+            "/notifications",
+            "Review and manage notifications",
+            "Teammates",
+            None,
+        ),
+        (
+            "proposals",
+            "/proposals",
+            "Review actions suggested by Teammates",
+            "Teammates",
+            None,
+        ),
+        (
+            "sources",
+            "/sources",
+            "Manage watched folders and webhook sources",
+            "Teammates",
+            None,
+        ),
+        (
+            "triggers",
+            "/triggers",
+            "Manage event-triggered Teammate work",
+            "Teammates",
+            None,
+        ),
+        (
+            "groups",
+            "/groups",
+            "Manage Teammate groups",
+            "Teammates",
+            None,
+        ),
+        (
+            "presence",
+            "/presence",
+            "Inspect live Teammate presence",
+            "Teammates",
+            None,
+        ),
+        (
             "plugins",
             "/plugins",
             "Manage installed plugins",
@@ -243,6 +285,41 @@ pub fn registry() -> Vec<CommandDescriptor> {
             "/tools",
             "List tools available to the active agent",
             "Extensions",
+            None,
+        ),
+        (
+            "gateway",
+            "/gateway",
+            "Manage the background Teammates gateway",
+            "Runtime",
+            None,
+        ),
+        (
+            "voice",
+            "/voice",
+            "Configure local voice input and output",
+            "Runtime",
+            None,
+        ),
+        (
+            "computer",
+            "/computer",
+            "Manage persistent Luma Computers",
+            "Runtime",
+            None,
+        ),
+        (
+            "browser",
+            "/browser",
+            "Inspect and take control of Teammate browsers",
+            "Teammates",
+            None,
+        ),
+        (
+            "settings",
+            "/settings",
+            "Manage notification and runtime preferences",
+            "Runtime",
             None,
         ),
         (
@@ -370,6 +447,25 @@ mod tests {
                 .iter()
                 .any(|item| item.id == "tasks" && item.command == "/tasks")
         );
+        for (id, command) in [
+            ("notifications", "/notifications"),
+            ("proposals", "/proposals"),
+            ("sources", "/sources"),
+            ("triggers", "/triggers"),
+            ("groups", "/groups"),
+            ("presence", "/presence"),
+            ("gateway", "/gateway"),
+            ("voice", "/voice"),
+            ("computer", "/computer"),
+            ("browser", "/browser"),
+            ("settings", "/settings"),
+        ] {
+            assert!(
+                commands
+                    .iter()
+                    .any(|item| item.id == id && item.command == command)
+            );
+        }
     }
 }
 

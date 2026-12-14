@@ -28,6 +28,7 @@ declare global {
       readWorkspaceFile(path: string): Promise<string>;
       chooseChatAttachments(): Promise<ChatAttachment[]>;
       writeWorkspaceFile(path: string, content: string): Promise<{ ok: boolean }>;
+      computerRequest(action: Record<string, unknown>): Promise<unknown>;
       getAgents(): Promise<AgentRecord[]>;
       createAgent(input: { name: string; description?: string | null; kind: AgentKind; configuration?: AgentConfiguration; welcome?: boolean }): Promise<AgentRecord>;
       deleteAgent(id: string): Promise<boolean>;

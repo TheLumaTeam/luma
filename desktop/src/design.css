@@ -737,8 +737,10 @@ html[data-platform="darwin"] .luma-sidebar-brand .luma-wordmark { display: none;
   padding: 0 12px 0 16px;
   border-bottom: 1px solid var(--luma-border);
 }
-.luma-inspector-tabs { display: flex; min-width: 0; align-items: center; gap: 4px; }
+.luma-inspector-tabs { display: flex; min-width: 0; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+.luma-inspector-tabs::-webkit-scrollbar { display: none; }
 .luma-inspector-tabs button {
+  flex: 0 0 auto;
   height: 28px;
   padding: 0 10px;
   border: 0;

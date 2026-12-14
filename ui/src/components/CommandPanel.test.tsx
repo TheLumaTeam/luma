@@ -23,6 +23,7 @@ async function mount(props: Partial<Props> & { id: Props["id"] }) {
     onRun: (...args) => calls.push(["run", ...args]),
     onAttach: (path) => calls.push(["attach", path]),
     onAction: (...args) => calls.push(["action", ...args]),
+    onOpenTask: (taskId) => calls.push(["openTask", taskId]),
     onDismissNotice: () => calls.push(["dismiss"]),
     onClose: () => calls.push(["close"]),
     ...props,
@@ -130,17 +131,27 @@ describe("tasks", () => {
     { id: "r", title: "Audit gateway", status: "running", checkpoint: { plan: "Look around", completed_actions: ["read_file: x"] } },
     { id: "f", title: "Fix budgets", status: "failed" },
   ]);
-  test("shows progress and offers what the state allows", async () => {
+  test("shows progress, opens task details, and offers what the state allows", async () => {
     const view = await mount({ id: "tasks", output });
     expect(view.text()).toContain("Look around");
     expect(view.text()).toContain("cancel c");
     await view.send(KEY.enter);
     await view.clickOn("Fix budgets");
     expect(view.actions()).toEqual([]);
+    expect(view.calls.filter((call) => call[0] === "openTask")).toEqual([
+      ["openTask", "r"],
+      ["openTask", "f"],
+    ]);
     expect(view.text()).toContain("retry r");
     await view.send("c");
     await view.send("r");
     expect(view.actions()).toEqual([["action", "task_retry", "f"]]);
+  });
+  test("a task waiting for approval can be approved directly from the task list", async () => {
+    const view = await mount({ id: "tasks", output: JSON.stringify([{ id: "task-approval", title: "Deploy app", status: "waiting_for_approval" }]) });
+    expect(view.text()).toContain("approve a");
+    await view.send("a");
+    expect(view.actions()).toEqual([["action", "task_approve", "task-approval"]]);
   });
   test("Ctrl+F filters the tasks, and the line can be clicked", async () => {
     const view = await mount({ id: "tasks", output });
@@ -269,4 +280,45 @@ describe("read-only panels", () => {
     await view.send(KEY.escape, "\u0004");
     expect(view.calls).toEqual([["close"], ["close"], ["dismiss"]]);
   });
+});
+
+test("MCP panel offers enable/disable and removal for the selected server", async () => {
+  const view = await mount({ id: "mcp", output: JSON.stringify([{ id: "local-tools", name: "Local tools", transport: "stdio", enabled: false, command: "uvx", args: ["server"] }]) });
+  expect(view.text()).toContain("enable e");
+  await view.send("e");
+  expect(view.actions()).toEqual([["action", "mcp_set_enabled", "local-tools", true]]);
+  await view.send("x");
+  expect(view.actions().at(-1)).toEqual(["action", "mcp_remove", "local-tools"]);
+});
+
+test("plugins can be enabled/disabled or uninstalled", async () => {
+  const plugin = [{ id: "formatter", enabled: false, installed_at: 1 }, { id: "formatter", name: "Formatter", version: "1.0", description: "Format source", command: "uvx", args: [], tools: [] }];
+  const view = await mount({ id: "plugins", output: JSON.stringify([plugin]) });
+  expect(view.text()).toContain("Formatter");
+  expect(view.text()).toContain("enable e");
+  await view.send("e");
+  expect(view.actions()).toEqual([["action", "plugin_set_enabled", "formatter", true]]);
+  await view.send("x");
+  expect(view.actions().at(-1)).toEqual(["action", "plugin_uninstall", "formatter"]);
+});
+
+test("schedules can be paused/resumed or deleted", async () => {
+  const view = await mount({ id: "schedules", output: JSON.stringify([{ id: "daily", title: "Daily report", enabled: true, prompt: "Summarize" }]) });
+  expect(view.text()).toContain("pause e");
+  await view.send("e");
+  expect(view.actions()).toEqual([["action", "schedule_set_enabled", "daily", false]]);
+  await view.send("x");
+  expect(view.actions().at(-1)).toEqual(["action", "schedule_delete", "daily"]);
+});
+
+test("saved memories can be deleted and history entries restored", async () => {
+  const memories = await mount({ id: "memory", output: JSON.stringify({ user: [{ id: "memory-1", content: "Use Rust" }], project: [] }) });
+  expect(memories.text()).toContain("Use Rust");
+  await memories.send("x");
+  expect(memories.actions()).toEqual([["action", "memory_delete", "memory-1"]]);
+
+  const history = await mount({ id: "history", output: JSON.stringify([{ id: "chat-1", title: "Fix parser", updated_at: 1 }]) });
+  expect(history.text()).toContain("restore r");
+  await history.send("r");
+  expect(history.actions()).toEqual([["action", "history_restore", "chat-1"]]);
 });

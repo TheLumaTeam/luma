@@ -26,6 +26,17 @@ import { CommandPanel } from "./components/CommandPanel";
 import { ConversationSearch } from "./components/ConversationSearch";
 import { WorkspaceSwitcher } from "./components/WorkspaceSwitcher";
 import { TeammatesManager } from "./TeammatesManager";
+import { TerminalPanel } from "./components/TerminalPanel";
+import { PlanPanel } from "./components/PlanPanel";
+import { RuntimeManagementPanel } from "./components/RuntimeManagementPanel";
+import { SystemManagementPanel } from "./components/SystemManagementPanel";
+import { ExtensionsManagementPanel } from "./components/ExtensionsManagementPanel";
+import { GroupsManagementPanel } from "./components/GroupsManagementPanel";
+import { NotificationSettingsPanel } from "./components/NotificationSettingsPanel";
+import { TaskDetailPanel } from "./components/TaskDetailPanel";
+import { SchedulesMemoryPanel } from "./components/SchedulesMemoryPanel";
+import { ComputerManagementPanel } from "./components/ComputerManagementPanel";
+import { BrowserManagementPanel } from "./components/BrowserManagementPanel";
 import { marked } from "marked";
 import { theme } from "./theme";
 import { useTerminalMouse } from "./hooks/useTerminalMouse";
@@ -71,6 +82,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     refreshSnapshot,
     approveAndAuto,
     denyAndStop,
+    computerRequest,
   } = useSession(initialSetup);
 
   const [input, setInput] = useState("");
@@ -88,6 +100,20 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     "sessions" | "workspaces" | null
   >(null);
   const [teammatesOpen, setTeammatesOpen] = useState(false);
+  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [plansOpen, setPlansOpen] = useState(false);
+  const [runtimeManagementSection, setRuntimeManagementSection] = useState<
+    "notifications" | "proposals" | "sources" | "triggers" | null
+  >(null);
+  const [systemManagementSection, setSystemManagementSection] = useState<"gateway" | "voice" | null>(null);
+  const [extensionManagementSection, setExtensionManagementSection] = useState<"mcp" | "plugins" | null>(null);
+  const [groupsManagementSection, setGroupsManagementSection] = useState<"groups" | "presence" | null>(null);
+  const [notificationSettingsOpen, setNotificationSettingsOpen] = useState(false);
+  const [taskDetailId, setTaskDetailId] = useState<string | null>(null);
+  const [schedulesMemorySection, setSchedulesMemorySection] = useState<"schedules" | "memory" | null>(null);
+  const [computerManagementOpen, setComputerManagementOpen] = useState(false);
+  const [activeComputerId, setActiveComputerId] = useState<string | null>(null);
+  const [browserManagementOpen, setBrowserManagementOpen] = useState(false);
   const [exitConfirmation, setExitConfirmation] = useState(false);
   const [focusedMessageIndex, setFocusedMessageIndex] = useState<number | null>(
     null,
@@ -116,6 +142,9 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     | "plugins"
     | "mcp"
     | "context"
+    | "groups"
+    | "presence"
+    | "usage"
     | null
   >(null);
   const [transcriptOffset, setTranscriptOffset] = useState(0);
@@ -142,6 +171,12 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     );
   };
   const recentMessages = state.messages;
+  const latestUserMessage = recentMessages.findLast((message) => message.role === "user");
+  const compactPanelOpen = Boolean(
+    commandPanel || terminalOpen || plansOpen || runtimeManagementSection ||
+    systemManagementSection || extensionManagementSection || groupsManagementSection ||
+    notificationSettingsOpen || taskDetailId || schedulesMemorySection || computerManagementOpen,
+  );
   const clientCommands = [
     {
       id: "copy-code",
@@ -163,6 +198,20 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
       description: "Switch projects and view the workspace dashboard",
       category: "Workspace",
       shortcut: "Ctrl+Shift+W",
+    },
+    {
+      id: "terminal",
+      command: "/terminal",
+      description: "Open persistent Luma Computer shell sessions",
+      category: "Developer",
+      shortcut: null,
+    },
+    {
+      id: "plans",
+      command: "/plans",
+      description: "Review and track the current implementation plan",
+      category: "Developer",
+      shortcut: "Ctrl+P",
     },
   ];
   const availableCommands = [
@@ -191,7 +240,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
   /** Whether a list or panel has taken the input's place. */
   const overlayOpen = Boolean(
     state.modelPicker || commandPaletteOpen || conversationSearchOpen ||
-      switcherMode || commandPanel,
+      switcherMode || commandPanel || terminalOpen || plansOpen || teammatesOpen || runtimeManagementSection || systemManagementSection || extensionManagementSection || groupsManagementSection || notificationSettingsOpen || taskDetailId || schedulesMemorySection || computerManagementOpen || browserManagementOpen,
   );
   /** The change an edit approval is asking about, which can be paged. */
   const reviewedId =
@@ -208,6 +257,18 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     setConversationSearchOpen(false);
     setSwitcherMode(null);
     setCommandPanel(null);
+    setTerminalOpen(false);
+    setPlansOpen(false);
+    setRuntimeManagementSection(null);
+    setSystemManagementSection(null);
+    setExtensionManagementSection(null);
+    setGroupsManagementSection(null);
+    setNotificationSettingsOpen(false);
+    setTaskDetailId(null);
+    setSchedulesMemorySection(null);
+    setComputerManagementOpen(false);
+    setActiveComputerId(null);
+    setBrowserManagementOpen(false);
   };
   const hasConversation = state.messages.some(
     (message) => message.role !== "system",
@@ -282,7 +343,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
   useInput((input, key) => {
     if (isTerminalControlInput(input)) return;
     // The exit prompt reads its own keys.
-    if (exitConfirmation) return;
+    if (exitConfirmation || terminalOpen || plansOpen) return;
     if (
       !teammatesOpen &&
       (key.ctrl || key.meta) &&
@@ -315,7 +376,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
       commandPaletteOpen ||
       conversationSearchOpen ||
       switcherMode ||
-      teammatesOpen
+      teammatesOpen || terminalOpen || plansOpen || runtimeManagementSection || systemManagementSection || extensionManagementSection || groupsManagementSection || notificationSettingsOpen || taskDetailId || schedulesMemorySection || computerManagementOpen || browserManagementOpen
     )
       return;
     if (commandPanel) return;
@@ -325,6 +386,10 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     }
     if ((key.ctrl || key.meta) && input.toLowerCase() === "k") {
       setCommandPaletteOpen(true);
+      return;
+    }
+    if ((key.ctrl || key.meta) && input.toLowerCase() === "p") {
+      if (state.planText) setPlansOpen(true);
       return;
     }
     if ((key.ctrl || key.meta) && key.shift && input.toLowerCase() === "s") {
@@ -454,14 +519,14 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
 
   const clicksReachTranscript = !(
     exitConfirmation || state.modelPicker || commandPaletteOpen ||
-    conversationSearchOpen || switcherMode || commandPanel || teammatesOpen ||
+    conversationSearchOpen || switcherMode || commandPanel || teammatesOpen || terminalOpen || plansOpen ||
     state.question || state.confirmation || attachmentMode
   );
 
   useTerminalMouse(rootElement, (event, contains) => {
     if (
       state.modelPicker || commandPaletteOpen || conversationSearchOpen ||
-      switcherMode || commandPanel || teammatesOpen || state.question ||
+      switcherMode || commandPanel || teammatesOpen || terminalOpen || plansOpen || state.question ||
       state.confirmation || attachmentMode
     ) return;
     if (event.action === "wheel") {
@@ -574,16 +639,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
         fillScreen && stdout.isTTY ? Math.max(1, stdout.rows - 1) : undefined
       }
     >
-      {teammatesOpen ? (
-        <TeammatesManager
-          client={sessionClient}
-          embedded
-          onExit={() => setTeammatesOpen(false)}
-          onRequestExit={() => setExitConfirmation(true)}
-          exitConfirmation={exitConfirmation}
-        />
-      ) : (
-        <>
+      <>
           {state.runtimeNotices.length > 0 ? (
             <Box flexDirection="column" marginTop={1}>
               {state.runtimeNotices.map((notice) => {
@@ -687,7 +743,24 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
               );
             })}
           </Viewport>
-          {fillScreen && scroll > 0 ? (
+          {compactPanelOpen ? (
+            <Box flexDirection="column" marginTop={1}>
+              <Text color={theme.faint}>{"─".repeat(Math.max(12, Math.min(72, stdout.columns ?? 40)))}</Text>
+              {latestUserMessage ? (
+                <Box borderStyle="round" borderColor={theme.faint} paddingX={1} flexDirection="column">
+                  <Text color={theme.acc} bold>You</Text>
+                  <Text color={theme.tx}>{safeText(latestUserMessage.content)}</Text>
+                </Box>
+              ) : null}
+            </Box>
+          ) : null}
+          <TerminalPanel
+            visible={terminalOpen}
+            request={(action) => computerRequest(activeComputerId ? { ...action, computer_id: activeComputerId } : action)}
+            onClose={() => { setTerminalOpen(false); setActiveComputerId(null); }}
+          />
+          <PlanPanel plan={state.planText ?? ""} visible={plansOpen} onClose={() => setPlansOpen(false)} />
+          {!terminalOpen && fillScreen && scroll > 0 ? (
             <Text color={theme.faint}>
               {`↓ ${scroll} more ${scroll === 1 ? "line" : "lines"} below · End for latest`}
             </Text>
@@ -695,8 +768,17 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
 
           {exitConfirmation ? (
             <ExitPrompt title="Exit Luma?" onExit={exit} onStay={() => setExitConfirmation(false)} />
-          ) : overlayOpen ? (
+          ) : overlayOpen && !terminalOpen && !plansOpen ? (
             <Box flexDirection="column" marginTop={1}>
+              {teammatesOpen ? (
+                <TeammatesManager
+                  client={sessionClient}
+                  embedded
+                  onExit={() => setTeammatesOpen(false)}
+                  onRequestExit={() => setExitConfirmation(true)}
+                  exitConfirmation={exitConfirmation}
+                />
+              ) : null}
               {state.confirmation || state.question ? (
                 <Box marginBottom={1}>
                   <Text color={theme.acc}>
@@ -739,6 +821,10 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                         command === "/model session" ? "session" : "global",
                       );
                     else if (command === "/commands") setCommandPaletteOpen(true);
+                    else if (command === "/terminal") setTerminalOpen(true);
+                    else if (command === "/computer") setComputerManagementOpen(true);
+                    else if (command === "/browser") setBrowserManagementOpen(true);
+                    else if (command === "/plans") setPlansOpen(true);
                     else if (command === "/auto") toggleAutoMode();
                     else if (command === "/fullscreen")
                       setFullScreen((current) => !current);
@@ -766,11 +852,21 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                       setCommandPanel("approvals");
                       runCommand("approvals");
                     } else if (command === "/schedules") {
-                      setCommandPanel("schedules");
-                      runCommand("schedules");
+                      setSchedulesMemorySection("schedules");
                     } else if (command === "/memory") {
-                      setCommandPanel("memory");
-                      runCommand("memory");
+                      setSchedulesMemorySection("memory");
+                    } else if (["/notifications", "/proposals", "/sources", "/triggers"].includes(command)) {
+                      setRuntimeManagementSection(command.slice(1) as "notifications" | "proposals" | "sources" | "triggers");
+                    } else if (["/groups", "/presence", "/gateway", "/voice"].includes(command)) {
+                      if (command === "/gateway" || command === "/voice")
+                        setSystemManagementSection(command.slice(1) as "gateway" | "voice");
+                      else setGroupsManagementSection(command.slice(1) as "groups" | "presence");
+                    } else if (command === "/usage") {
+                      setCommandPanel("usage");
+                    } else if (command === "/settings") {
+                      setNotificationSettingsOpen(true);
+                    } else if (command === "/mcp" || command === "/plugins") {
+                      setExtensionManagementSection(command.slice(1) as "mcp" | "plugins");
                     } else if (
                       command === "/history" ||
                       command === "/history list"
@@ -790,9 +886,9 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                         "/version",
                         "/tools",
                         "/skills",
-                        "/plugins",
-                        "/mcp",
                         "/context",
+                        "/groups",
+                        "/presence",
                       ].includes(command)
                     ) {
                       const id = command.slice(1) as
@@ -803,7 +899,10 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                         | "skills"
                         | "plugins"
                         | "mcp"
-                        | "context";
+                        | "context"
+                        | "groups"
+                        | "presence"
+                        | "usage";
                       setCommandPanel(id);
                       runCommand(id);
                     } else if (command === "/restore") setInput("/restore ");
@@ -849,7 +948,9 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                 <CommandPanel
                   id={commandPanel}
                   output={
-                    state.commandOutput &&
+                    commandPanel === "usage"
+                      ? sessionUsageLines(state.usage).join("\n")
+                      : state.commandOutput &&
                     (state.commandOutput.id === commandPanel ||
                       ((commandPanel === "files" ||
                         commandPanel === "find_files") &&
@@ -877,8 +978,74 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                     void attachFile(path);
                     setCommandPanel(null);
                   }}
-                  onAction={commandAction}
+                  onAction={(action, id, allowed) => {
+                    if (action === "history_restore") {
+                      setCommandPanel(null);
+                      restoreChat(id);
+                    } else commandAction(action, id, allowed);
+                  }}
+                  onOpenTask={(id) => {
+                    setCommandPanel(null);
+                    setTaskDetailId(id);
+                  }}
                 />
+              ) : null}
+              {runtimeManagementSection ? (
+                <RuntimeManagementPanel
+                  section={runtimeManagementSection}
+                  onClose={() => setRuntimeManagementSection(null)}
+                />
+              ) : null}
+              {systemManagementSection ? (
+                <SystemManagementPanel
+                  section={systemManagementSection}
+                  onClose={() => setSystemManagementSection(null)}
+                />
+              ) : null}
+              {extensionManagementSection ? (
+                <ExtensionsManagementPanel
+                  section={extensionManagementSection}
+                  onClose={() => setExtensionManagementSection(null)}
+                />
+              ) : null}
+              {groupsManagementSection ? (
+                <GroupsManagementPanel
+                  section={groupsManagementSection}
+                  onClose={() => setGroupsManagementSection(null)}
+                />
+              ) : null}
+              {notificationSettingsOpen ? (
+                <NotificationSettingsPanel onClose={() => setNotificationSettingsOpen(false)} />
+              ) : null}
+              {taskDetailId ? (
+                <TaskDetailPanel
+                  taskId={taskDetailId}
+                  onClose={() => {
+                    setTaskDetailId(null);
+                    setCommandPanel("tasks");
+                    runCommand("tasks");
+                  }}
+                />
+              ) : null}
+              {schedulesMemorySection ? (
+                <SchedulesMemoryPanel
+                  section={schedulesMemorySection}
+                  onClose={() => setSchedulesMemorySection(null)}
+                />
+              ) : null}
+              {computerManagementOpen ? (
+                <ComputerManagementPanel
+                  request={computerRequest}
+                  onOpenTerminal={(computerId) => {
+                    setActiveComputerId(computerId);
+                    setComputerManagementOpen(false);
+                    setTerminalOpen(true);
+                  }}
+                  onClose={() => setComputerManagementOpen(false)}
+                />
+              ) : null}
+              {browserManagementOpen ? (
+                <BrowserManagementPanel onClose={() => setBrowserManagementOpen(false)} />
               ) : null}
             </Box>
           ) : state.confirmation ? (
@@ -893,7 +1060,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
               onDeny={denyAndStop}
               onCancel={cancel}
             />
-          ) : (
+          ) : !terminalOpen && !teammatesOpen && !runtimeManagementSection && !systemManagementSection && !extensionManagementSection && !groupsManagementSection && !notificationSettingsOpen && !taskDetailId && !schedulesMemorySection && !computerManagementOpen && !browserManagementOpen ? (
             <Box width="100%" flexDirection="column" marginTop={1}>
               <Composer
                 commands={availableCommands}
@@ -954,6 +1121,88 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                     setInput("");
                     return;
                   }
+                  if (input.trim().toLowerCase() === "/terminal") {
+                    setTerminalOpen(true);
+                    setInput("");
+                    return;
+                  }
+                  if (input.trim().toLowerCase() === "/computer") {
+                    setComputerManagementOpen(true);
+                    setInput("");
+                    return;
+                  }
+                  if (input.trim().toLowerCase() === "/browser") {
+                    setBrowserManagementOpen(true);
+                    setInput("");
+                    return;
+                  }
+                  if (input.trim().toLowerCase() === "/plans") {
+                    setPlansOpen(true);
+                    setInput("");
+                    return;
+                  }
+                  const panelCommands: Record<
+                    string,
+                    { id: NonNullable<typeof commandPanel>; query?: string | null; load?: boolean }
+                  > = {
+                    "/git": { id: "git", query: "status" },
+                    "/files": { id: "files" },
+                    "/find": { id: "find_files", load: false },
+                    "/search": { id: "search", load: false },
+                    "/doctor": { id: "doctor" },
+                    "/monitor": { id: "monitor" },
+                    "/tasks": { id: "tasks" },
+                    "/approvals": { id: "approvals" },
+                    "/history": { id: "history" },
+                    "/history list": { id: "history" },
+                    "/history show": { id: "history_show", load: false },
+                    "/history delete": { id: "history_delete", load: false },
+                    "/history prune": { id: "history_prune", load: false },
+                    "/workspace": { id: "workspace" },
+                    "/status": { id: "status" },
+                    "/tools": { id: "tools" },
+                    "/skills": { id: "skills" },
+                    "/context": { id: "context" },
+                    "/usage": { id: "usage", load: false },
+                  };
+                  const panelCommand = panelCommands[input.trim().toLowerCase()];
+                  if (panelCommand) {
+                    setCommandPanel(panelCommand.id);
+                    if (panelCommand.load !== false)
+                      runCommand(panelCommand.id, panelCommand.query ?? null);
+                    setInput("");
+                    return;
+                  }
+                  if (["/mcp", "/plugins"].includes(input.trim().toLowerCase())) {
+                    setExtensionManagementSection(input.trim().slice(1).toLowerCase() as "mcp" | "plugins");
+                    setInput("");
+                    return;
+                  }
+                  if (["/groups", "/presence"].includes(input.trim().toLowerCase())) {
+                    setGroupsManagementSection(input.trim().slice(1).toLowerCase() as "groups" | "presence");
+                    setInput("");
+                    return;
+                  }
+                  if (["/schedules", "/memory"].includes(input.trim().toLowerCase())) {
+                    setSchedulesMemorySection(input.trim().slice(1).toLowerCase() as "schedules" | "memory");
+                    setInput("");
+                    return;
+                  }
+                  if (input.trim().toLowerCase() === "/settings") {
+                    setNotificationSettingsOpen(true);
+                    setInput("");
+                    return;
+                  }
+                  if (["/notifications", "/proposals", "/sources", "/triggers"].includes(input.trim().toLowerCase())) {
+                    setRuntimeManagementSection(input.trim().slice(1).toLowerCase() as "notifications" | "proposals" | "sources" | "triggers");
+                    setInput("");
+                    return;
+                  }
+                  if (["/gateway", "/voice"].includes(input.trim().toLowerCase())) {
+                    setSystemManagementSection(input.trim().slice(1).toLowerCase() as "gateway" | "voice");
+                    setInput("");
+                    return;
+                  }
                   if (input.trim().toLowerCase() === "/sessions") {
                     refreshSessions();
                     setSwitcherMode("sessions");
@@ -995,7 +1244,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                 }}
               />
             </Box>
-          )}
+          ) : null}
           <Box marginTop={1}>
             <Footer
               branch={state.gitStatus?.branch}
@@ -1014,8 +1263,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
               }}
             />
           </Box>
-        </>
-      )}
+      </>
       {exitConfirmation && teammatesOpen ? (
         <ExitPrompt title="Exit Luma?" onExit={exit} onStay={() => setExitConfirmation(false)} />
       ) : null}

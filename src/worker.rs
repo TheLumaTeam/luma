@@ -112,11 +112,42 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
         model_config.endpoint = endpoint.clone();
     }
 
+    let computer_network_access = computer_network_access(
+        agent_record.configuration.network_access,
+        task.permission_ceiling.as_ref(),
+    );
+    let (computer_manager, computer_lease, computer_info) =
+        if agent_record.kind == crate::runtime::AgentKind::Teammates {
+            let manager = crate::computer::ComputerManager::open_default()?;
+            let computer = manager.get_or_create_for_owner(
+                &agent_record.id,
+                format!("{}'s computer", agent_record.name),
+            )?;
+            let lease = manager.acquire(&computer.id)?;
+            let computer = manager.set_options(
+                &computer.id,
+                crate::computer::ComputerOptions {
+                    network_access: computer_network_access,
+                },
+            )?;
+            let computer = manager.start(&computer.id)?;
+            (Some(manager), Some(lease), Some(computer))
+        } else {
+            (None, None, None)
+        };
+    let computer_workspace = computer_info
+        .as_ref()
+        .map(|computer| computer.workspace.clone());
     let mut registry = if agent_record.kind == crate::runtime::AgentKind::Teammates {
         tools::teammate_registry()
     } else {
         tools::code_registry()
     };
+    if let (Some(manager), Some(lease), Some(computer)) =
+        (computer_manager, computer_lease, computer_info)
+    {
+        tools::computer::register(&mut registry, manager, computer, lease)?;
+    }
     let mut permissions = agent_record.configuration.permissions.clone();
     if agent_record.kind == crate::runtime::AgentKind::Teammates {
         permissions.allow_network = agent_record.configuration.network_access.unwrap_or(true);
@@ -190,9 +221,15 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
         // schedule. Work another agent or an event payload started gets the
         // throwaway one.
         if task.permission_ceiling.is_none() && task.origin_trigger_id.is_none() {
-            registry.register(tools::browser::BrowserAutomate::persistent(
-                tools::browser_session::BrowserProfile::for_agent(&agent_record.id)?,
-            ));
+            let profile = tools::browser_session::BrowserProfile::for_agent(&agent_record.id)?;
+            let browser = match computer_workspace.as_ref() {
+                Some(workspace) => tools::browser::BrowserAutomate::persistent_in_workspace(
+                    profile,
+                    workspace.clone(),
+                ),
+                None => tools::browser::BrowserAutomate::persistent(profile),
+            };
+            registry.register(browser);
         }
         registry.register(tools::routines::ListRoutines);
         registry.register(tools::routines::LoadRoutine);
@@ -314,6 +351,24 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
     history.messages = recollection.messages;
     let mut agent = Agent::new(model, react, registry, history, galaxy);
     agent.set_force_react(agent_record.kind == crate::runtime::AgentKind::Teammates);
+    if let Some(workspace) = computer_workspace.as_ref() {
+        let browser_context =
+            if task.permission_ceiling.is_none() && task.origin_trigger_id.is_none() {
+                "Your persistent Playwright browser uses this computer workspace."
+            } else {
+                "This run uses a temporary browser session under its existing permission policy."
+            };
+        agent.add_system_context(format!(
+            "# Your Luma Computer\n\nYou have a persistent isolated computer with workspace `{}`. Use `computer_inspect` to inspect its files and processes, and `computer_control` to manage its filesystem and terminal. Its files persist between task runs. Terminal network access is {}. {}",
+            workspace.display(),
+            if computer_network_access {
+                "enabled"
+            } else {
+                "disabled"
+            },
+            browser_context
+        ));
+    }
     if agent_record.kind == crate::runtime::AgentKind::Teammates {
         store.save_run_permissions(&task, &permissions)?;
     }
@@ -1606,17 +1661,46 @@ fn specialization_guidance(role: &str) -> &'static str {
 
 use std::path::PathBuf;
 
+fn computer_network_access(
+    agent_setting: Option<bool>,
+    permission_ceiling: Option<&crate::runtime::PermissionProfile>,
+) -> bool {
+    agent_setting.unwrap_or(false)
+        && permission_ceiling
+            .map(|ceiling| ceiling.allow_network)
+            .unwrap_or(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        WorkerOutput, generate_task_title, identity_context, settle_unstarted_task,
-        specialization_guidance, supervise_result,
+        WorkerOutput, computer_network_access, generate_task_title, identity_context,
+        settle_unstarted_task, specialization_guidance, supervise_result,
     };
     use crate::model::{CompletionRequest, Model, ModelStream};
-    use crate::runtime::{AgentConfiguration, AgentKind, RuntimeStore, TaskStatus};
+    use crate::runtime::{
+        AgentConfiguration, AgentKind, PermissionProfile, RuntimeStore, TaskStatus,
+    };
     use tokio_util::sync::CancellationToken;
 
     struct Titler;
+
+    #[test]
+    fn computer_network_access_cannot_exceed_agent_or_task_permissions() {
+        let denied = PermissionProfile {
+            allow_network: false,
+            ..PermissionProfile::default()
+        };
+        let allowed = PermissionProfile {
+            allow_network: true,
+            ..PermissionProfile::default()
+        };
+        assert!(!computer_network_access(None, None));
+        assert!(!computer_network_access(Some(false), Some(&allowed)));
+        assert!(!computer_network_access(Some(true), Some(&denied)));
+        assert!(computer_network_access(Some(true), Some(&allowed)));
+        assert!(computer_network_access(Some(true), None));
+    }
 
     #[test]
     fn built_in_tools_are_declared_by_the_tools_themselves() {

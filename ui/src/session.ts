@@ -30,6 +30,10 @@ export function useSession(initialSetup = false) {
   const gitPolls = useRef(new Set<string>());
   /** A request answered before the core said it had heard. */
   const answered = useRef<Confirmation | null>(null);
+  const computerRequests = useRef(new Map<string, {
+    resolve: (value: unknown) => void;
+    reject: (error: Error) => void;
+  }>());
 
   function addMessage(
     role: "user" | "assistant" | "error" | "system",
@@ -65,6 +69,12 @@ export function useSession(initialSetup = false) {
     }
   }
 
+  function refreshCommand(id: string) {
+    commandIdRef.current = id;
+    setState((current) => ({ ...current, commandLoading: true, commandError: null, commandOutput: null }));
+    trySend({ type: "run_command", data: { request_id: crypto.randomUUID(), id, query: null } });
+  }
+
   function handleAgentEvent(event: AgentEvent) {
     setState((current) => {
       const messages = [...current.messages];
@@ -72,6 +82,7 @@ export function useSession(initialSetup = false) {
       let activeTool = current.activeTool;
       let confirmation = current.confirmation;
       let question = current.question;
+      let planText = current.planText;
 
       switch (event.type) {
         case "Thinking":
@@ -116,6 +127,7 @@ export function useSession(initialSetup = false) {
         }
 
         case "PlanGenerated":
+          planText = event.data;
           messages.push({
             id: crypto.randomUUID(),
             role: "plan",
@@ -201,6 +213,7 @@ export function useSession(initialSetup = false) {
       return {
         ...current,
         messages,
+        planText,
         status,
         cancelPending:
           event.type === "Cancelled" ||
@@ -265,6 +278,7 @@ export function useSession(initialSetup = false) {
           confirmation: pending.confirmation,
           question: event.data.session.question ?? null,
           autoMode: event.data.session.auto_mode === true,
+          planText: [...event.data.session.messages].reverse().find((message) => message.role === "plan")?.content ?? null,
         }));
         break;
       }
@@ -320,6 +334,15 @@ export function useSession(initialSetup = false) {
           };
         });
         break;
+
+      case "computer_result": {
+        const pending = computerRequests.current.get(event.data.request_id);
+        if (pending) {
+          computerRequests.current.delete(event.data.request_id);
+          pending.resolve(event.data.result);
+        }
+        break;
+      }
 
       case "runtime_notice":
         setState((current) => ({
@@ -474,6 +497,14 @@ export function useSession(initialSetup = false) {
         break;
 
       case "error":
+        if (event.data.request_id) {
+          const pending = computerRequests.current.get(event.data.request_id);
+          if (pending) {
+            computerRequests.current.delete(event.data.request_id);
+            pending.reject(new Error(event.data.message));
+            break;
+          }
+        }
         if (event.data.request_id && gitPolls.current.delete(event.data.request_id)) {
           // Usually just not a repository: the branch is left out.
           setState((current) =>
@@ -608,6 +639,9 @@ export function useSession(initialSetup = false) {
     return () => {
       mounted = false;
       unsubscribe();
+      for (const pending of computerRequests.current.values())
+        pending.reject(new Error("Luma Core disconnected."));
+      computerRequests.current.clear();
       client.disconnect();
       stopDesktopServer();
     };
@@ -709,6 +743,18 @@ export function useSession(initialSetup = false) {
           commandError: userError(error),
         }));
       }
+    },
+    computerRequest(action: Record<string, unknown>): Promise<unknown> {
+      const request_id = crypto.randomUUID();
+      return new Promise((resolve, reject) => {
+        computerRequests.current.set(request_id, { resolve, reject });
+        try {
+          client.send({ type: "computer_request", data: { request_id, action } });
+        } catch (error) {
+          computerRequests.current.delete(request_id);
+          reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      });
     },
     refreshSessions() {
       try {
@@ -822,7 +868,7 @@ export function useSession(initialSetup = false) {
       }));
     },
     commandAction(
-      action: "task_cancel" | "task_retry" | "approval_resolve",
+      action: "task_cancel" | "task_retry" | "task_approve" | "approval_resolve" | "mcp_set_enabled" | "mcp_remove" | "plugin_set_enabled" | "plugin_uninstall" | "schedule_set_enabled" | "schedule_delete" | "memory_delete" | "notification_read" | "proposal_resolve" | "source_set_enabled" | "source_delete" | "trigger_set_enabled" | "trigger_delete",
       id: string,
       allowed?: boolean,
     ) {
@@ -831,6 +877,62 @@ export function useSession(initialSetup = false) {
         trySend({ type: "task_cancel", data: { request_id, id } });
       else if (action === "task_retry")
         trySend({ type: "task_retry", data: { request_id, id } });
+      else if (action === "task_approve")
+      {
+        if (trySend({ type: "task_approve", data: { request_id, id } })) refreshCommand("tasks");
+      }
+      else if (action === "mcp_set_enabled")
+      {
+        if (trySend({ type: "mcp_set_enabled", data: { request_id, id, enabled: Boolean(allowed) } })) refreshCommand("mcp");
+      }
+      else if (action === "mcp_remove")
+      {
+        if (trySend({ type: "mcp_remove", data: { request_id, id } })) refreshCommand("mcp");
+      }
+      else if (action === "plugin_set_enabled")
+      {
+        if (trySend({ type: "plugin_set_enabled", data: { request_id, id, enabled: Boolean(allowed) } })) refreshCommand("plugins");
+      }
+      else if (action === "plugin_uninstall")
+      {
+        if (trySend({ type: "plugin_uninstall", data: { request_id, id } })) refreshCommand("plugins");
+      }
+      else if (action === "schedule_set_enabled")
+      {
+        if (trySend({ type: "schedule_set_enabled", data: { request_id, id, enabled: Boolean(allowed) } })) refreshCommand("schedules");
+      }
+      else if (action === "schedule_delete")
+      {
+        if (trySend({ type: "schedule_delete", data: { request_id, id } })) refreshCommand("schedules");
+      }
+      else if (action === "memory_delete")
+      {
+        if (trySend({ type: "memory_delete", data: { request_id, id } })) refreshCommand("memory");
+      }
+      else if (action === "notification_read")
+      {
+        if (trySend({ type: "notifications_mark_read", data: { request_id, ids: [id] } })) refreshCommand("notifications");
+      }
+      else if (action === "proposal_resolve")
+      {
+        if (trySend({ type: "proposal_resolve", data: { request_id, id, accept: Boolean(allowed) } })) refreshCommand("proposals");
+      }
+      else if (action === "source_set_enabled")
+      {
+        if (trySend({ type: "event_source_set_enabled", data: { request_id, id, enabled: Boolean(allowed) } })) refreshCommand("sources");
+      }
+      else if (action === "source_delete")
+      {
+        if (trySend({ type: "event_source_delete", data: { request_id, id } })) refreshCommand("sources");
+      }
+      else if (action === "trigger_set_enabled")
+      {
+        if (trySend({ type: "event_trigger_set_enabled", data: { request_id, id, enabled: Boolean(allowed) } })) refreshCommand("triggers");
+      }
+      else if (action === "trigger_delete")
+      {
+        if (trySend({ type: "event_trigger_delete", data: { request_id, id } })) refreshCommand("triggers");
+      }
       else
         trySend({
           type: "approval_resolve",

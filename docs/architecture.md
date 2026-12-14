@@ -38,6 +38,11 @@ previews, and approval gates are enforced by the runtime.
 - **Dashboard:** browser interface backed by the local Core API.
 - **Gateway:** durable task supervision and schedule execution, independent of
   the desktop, dashboard, and Ink clients.
+- **Luma Computer:** a provider-independent Rust API for persistent workspaces,
+  sandboxed terminal processes, and controlled network access. Code and
+  Teammate agents receive scoped computer controls; Teammates reuse their
+  persistent Playwright sessions inside the computer workspace. See
+  [Luma Computer](computer.md).
 
 The gateway stores task state, approvals, schedules, and commands in the shared
 SQLite runtime database. It runs queued or scheduled teammate work when a UI

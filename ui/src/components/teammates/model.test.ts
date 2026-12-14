@@ -14,9 +14,8 @@ test("the list ends with a row for a new Teammate", () => {
   ]);
 });
 
-test("a task waiting for approval says where to resolve it", () => {
-  expect(taskNotice("waiting_for_approval")).toContain("/approvals");
-  expect(taskNotice("waiting_for_approval")).toContain("in luma");
+test("a task waiting for approval offers an inline approval", () => {
+  expect(taskNotice("waiting_for_approval")).toContain("Approve it here");
   expect(taskNotice("running")).toBeNull();
   expect(taskNotice(null)).toBeNull();
 });

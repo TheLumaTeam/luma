@@ -27,7 +27,7 @@ export function teammateChoices(agents: AgentRecord[]): Choice[] {
 /** Teammate chat has no approval prompt, so it says where there is one. */
 export function taskNotice(status: string | null): string | null {
   return status === "waiting_for_approval"
-    ? "This task is waiting for approval. Resolve it with /approvals in luma."
+    ? "This task is waiting for approval. Approve it here to resume work."
     : null;
 }
 

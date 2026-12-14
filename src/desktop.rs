@@ -61,6 +61,8 @@ pub struct DesktopServer {
     dashboard: Option<std::sync::Arc<DashboardServer>>,
     dashboard_task: Option<tokio::task::JoinHandle<()>>,
     runtime: RuntimeStore,
+    computer_manager: crate::computer::ComputerManager,
+    computer_id: String,
     /// The last runtime event pushed, once a client has subscribed.
     runtime_cursor: Option<i64>,
     /// Teammate browsers the user has taken control of.
@@ -83,6 +85,8 @@ impl DesktopServer {
         model: DynamicModel,
         confirmation_tx: mpsc::Sender<crate::agent::Confirmation>,
         runtime: RuntimeStore,
+        computer_manager: crate::computer::ComputerManager,
+        computer_id: String,
     ) -> Self {
         Self {
             session,
@@ -93,6 +97,8 @@ impl DesktopServer {
             dashboard: None,
             dashboard_task: None,
             runtime,
+            computer_manager,
+            computer_id,
             runtime_cursor: None,
             browser_controls: Default::default(),
             replies: mpsc::channel(8),
@@ -297,6 +303,24 @@ impl DesktopServer {
                     .await
             }
 
+            ClientMessage::ComputerRequest { request_id, action } => {
+                match computer_request(&self.computer_manager, &self.computer_id, action).await {
+                    Ok(result) => {
+                        write_event(stdout, ServerEvent::ComputerResult { request_id, result })
+                            .await
+                    }
+                    Err(error) => {
+                        report_error(
+                            stdout,
+                            Some(request_id),
+                            error.to_string(),
+                            ErrorCategory::Transient,
+                        )
+                        .await
+                    }
+                }
+            }
+
             ClientMessage::HistoryDelete { request_id, id } => {
                 self.run_typed_history_delete(request_id, id, stdout).await
             }
@@ -445,6 +469,43 @@ impl DesktopServer {
     where
         W: AsyncWriteExt + Unpin,
     {
+        if let ClientMessage::GatewayControl { request_id, action } = &message {
+            let result: Result<bool> = async {
+                match action.as_str() {
+                    "status" => {}
+                    "start" => crate::gateway::ensure_running().await?,
+                    "stop" => crate::gateway::stop_silently().await?,
+                    "restart" => {
+                        crate::gateway::stop_silently().await?;
+                        crate::gateway::ensure_running().await?;
+                    }
+                    other => anyhow::bail!("unsupported gateway action: {other}"),
+                }
+                Ok(crate::gateway::is_running().await)
+            }
+            .await;
+            return match result {
+                Ok(running) => {
+                    write_event(
+                        stdout,
+                        ServerEvent::GatewayControl {
+                            request_id: request_id.clone(),
+                            running,
+                        },
+                    )
+                    .await
+                }
+                Err(error) => {
+                    report_error(
+                        stdout,
+                        Some(request_id.clone()),
+                        error.to_string(),
+                        ErrorCategory::Transient,
+                    )
+                    .await
+                }
+            };
+        }
         if let ClientMessage::ApprovalResolve {
             request_id,
             id,
@@ -475,6 +536,46 @@ impl DesktopServer {
                 anyhow::bail!("resume the agent before resolving its approval");
             }
             let approval = self.runtime.resolve_approval(id, *allowed)?;
+            return write_event(
+                stdout,
+                ServerEvent::ApprovalResolved {
+                    request_id: request_id.clone(),
+                    approval,
+                },
+            )
+            .await;
+        }
+        if let ClientMessage::TaskApprove { request_id, id } = &message {
+            let approvals = self.runtime.list_pending_approvals()?;
+            let mut matching = approvals
+                .into_iter()
+                .filter(|approval| approval.task_id == *id);
+            let approval = matching
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("this task has no pending approval"))?;
+            if matching.next().is_some() {
+                anyhow::bail!(
+                    "this task has multiple pending approvals; use /approvals to review them individually"
+                );
+            }
+            let task = self
+                .runtime
+                .get_task(id)?
+                .ok_or_else(|| anyhow::anyhow!("task no longer exists"))?;
+            if task.status != TaskStatus::WaitingForApproval {
+                anyhow::bail!("the task is no longer waiting for approval");
+            }
+            let agent = self
+                .runtime
+                .get_agent(&approval.agent_id)?
+                .ok_or_else(|| anyhow::anyhow!("approval agent no longer exists"))?;
+            if matches!(
+                agent.status,
+                crate::runtime::AgentStatus::Paused | crate::runtime::AgentStatus::Stopped
+            ) {
+                anyhow::bail!("resume the agent before approving its task");
+            }
+            let approval = self.runtime.resolve_approval(&approval.id, true)?;
             return write_event(
                 stdout,
                 ServerEvent::ApprovalResolved {
@@ -596,6 +697,9 @@ impl DesktopServer {
                     } else {
                         anyhow::bail!("task is already in a terminal state")
                     }
+                }
+                ClientMessage::TaskApprove { .. } => {
+                    unreachable!("task approvals are handled before dispatch")
                 }
                 ClientMessage::CheckInSet {
                     request_id,
@@ -1068,10 +1172,12 @@ impl DesktopServer {
                             "usage_tracking".into(),
                             "notifications".into(),
                             "gateway_autostart".into(),
+                            "gateway_control".into(),
                             "event_sources".into(),
                             "proposals".into(),
                             "github_integration".into(),
                             "browser_automation".into(),
+                            "computer_manager".into(),
                             "global_agent_inbox".into(),
                         ],
                         storage_schema: 10,
@@ -1670,6 +1776,7 @@ fn is_runtime_message(message: &ClientMessage) -> bool {
             | ClientMessage::TasksList { .. }
             | ClientMessage::TaskCreate { .. }
             | ClientMessage::TaskCancel { .. }
+            | ClientMessage::TaskApprove { .. }
             | ClientMessage::TaskSteer { .. }
             | ClientMessage::AgentPresenceList { .. }
             | ClientMessage::GroupsList { .. }
@@ -1704,6 +1811,7 @@ fn is_runtime_message(message: &ClientMessage) -> bool {
             | ClientMessage::NotificationSettingsGet { .. }
             | ClientMessage::NotificationSettingsSave { .. }
             | ClientMessage::GatewayAutostart { .. }
+            | ClientMessage::GatewayControl { .. }
             | ClientMessage::EventSourcesList { .. }
             | ClientMessage::EventSourceCreate { .. }
             | ClientMessage::EventSourceSetEnabled { .. }
@@ -1954,6 +2062,14 @@ impl DesktopServer {
                     .map_err(|error| anyhow::anyhow!("{error}"))?;
                 }
 
+                if settings.tts_provider == "piper"
+                    && crate::voice::engine::Engine::PIPER.resolve().is_none()
+                {
+                    anyhow::bail!(
+                        "The selected voice needs the Piper engine. Install it in Settings > Voice."
+                    );
+                }
+
                 // Persist the session's chosen settings so standalone modes and
                 // the next session share them.
                 self.voice.save_config(&settings)?;
@@ -2115,6 +2231,18 @@ fn make_voice_responder(
     _agent: Option<String>,
     runtime: tokio::runtime::Runtime,
 ) -> impl Fn(crate::voice::live::AgentTurn) -> Vec<String> + Send + Sync + 'static {
+    // The responder is dropped when the session ends, which can happen inside
+    // async code. Dropping a runtime there panics, so shut it down in the
+    // background instead.
+    struct ResponderRuntime(Option<tokio::runtime::Runtime>);
+    impl Drop for ResponderRuntime {
+        fn drop(&mut self) {
+            if let Some(runtime) = self.0.take() {
+                runtime.shutdown_background();
+            }
+        }
+    }
+    let runtime = ResponderRuntime(Some(runtime));
     move |turn| {
         use crate::context::{Message, MessageRole};
         use futures_util::StreamExt;
@@ -2166,19 +2294,23 @@ fn make_voice_responder(
         let mut chunks = Vec::new();
         let stream = model.stream(request);
         // Drive the async stream on the shared responder runtime.
-        let result = runtime.block_on(async {
-            let mut stream = match stream.await {
-                Ok(stream) => stream,
-                Err(_) => return Err(anyhow::anyhow!("model stream failed")),
-            };
-            while let Some(chunk) = stream.next().await {
-                match chunk {
-                    Ok(text) => chunks.push(text),
-                    Err(_) => return Err(anyhow::anyhow!("model stream item failed")),
+        let result = runtime
+            .0
+            .as_ref()
+            .expect("responder runtime")
+            .block_on(async {
+                let mut stream = match stream.await {
+                    Ok(stream) => stream,
+                    Err(_) => return Err(anyhow::anyhow!("model stream failed")),
+                };
+                while let Some(chunk) = stream.next().await {
+                    match chunk {
+                        Ok(text) => chunks.push(text),
+                        Err(_) => return Err(anyhow::anyhow!("model stream item failed")),
+                    }
                 }
-            }
-            Ok(())
-        });
+                Ok(())
+            });
         if result.is_err() {
             return vec!["Sorry, I couldn't respond just now.".to_string()];
         }
@@ -2452,6 +2584,40 @@ fn execute_core_command(id: &str, query: Option<&str>) -> Result<String> {
                 &runtime.list_schedules(None)?,
             )?)
         }
+        "notifications" => {
+            let runtime = crate::runtime::RuntimeStore::open_default()?;
+            let (notifications, unread) = runtime.list_notifications(100, false)?;
+            Ok(serde_json::to_string_pretty(&json!({
+                "notifications": notifications,
+                "unread": unread,
+            }))?)
+        }
+        "proposals" => {
+            let runtime = crate::runtime::RuntimeStore::open_default()?;
+            Ok(serde_json::to_string_pretty(
+                &runtime.list_proposals(None, false, 100)?,
+            )?)
+        }
+        "sources" => {
+            let runtime = crate::runtime::RuntimeStore::open_default()?;
+            Ok(serde_json::to_string_pretty(
+                &runtime.list_event_sources(None)?,
+            )?)
+        }
+        "triggers" => {
+            let runtime = crate::runtime::RuntimeStore::open_default()?;
+            Ok(serde_json::to_string_pretty(
+                &runtime.list_event_triggers(None)?,
+            )?)
+        }
+        "groups" => {
+            let runtime = crate::runtime::RuntimeStore::open_default()?;
+            Ok(serde_json::to_string_pretty(&runtime.list_groups()?)?)
+        }
+        "presence" => {
+            let runtime = crate::runtime::RuntimeStore::open_default()?;
+            Ok(serde_json::to_string_pretty(&runtime.agent_presence()?)?)
+        }
         "memory" => {
             let runtime = crate::runtime::RuntimeStore::open_default()?;
             let workspace_id = workspace.display().to_string();
@@ -2483,6 +2649,137 @@ fn execute_core_command(id: &str, query: Option<&str>) -> Result<String> {
 // ============================================================
 // Setup and introspection
 // ============================================================
+
+async fn computer_request(
+    manager: &crate::computer::ComputerManager,
+    computer_id: &str,
+    action: serde_json::Value,
+) -> Result<serde_json::Value> {
+    use serde_json::json;
+    let name = action
+        .get("action")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("Computer action is required."))?;
+    if name == "computers" {
+        return Ok(json!(manager.list()?));
+    }
+    let computer_id = action
+        .get("computer_id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(computer_id);
+    let text = |key: &str| -> Result<String> {
+        action
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| anyhow::anyhow!("Computer action requires `{key}`."))
+    };
+    match name {
+        "create" => {
+            let name = text("name")?;
+            let network_access = action
+                .get("network_access")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            Ok(json!(manager.create_with_options(
+                name,
+                crate::computer::ComputerOptions { network_access },
+            )?))
+        }
+        "start" => Ok(json!(manager.start(computer_id)?)),
+        "stop" => Ok(json!(manager.stop(computer_id).await?)),
+        "restart" => Ok(json!(manager.restart(computer_id).await?)),
+        "remove" => {
+            if manager.get(computer_id)?.owner_id.as_deref() == Some("luma-code") {
+                anyhow::bail!("the built-in Luma Code computer cannot be removed");
+            }
+            manager.remove(computer_id).await?;
+            Ok(json!({ "ok": true }))
+        }
+        "set_options" => {
+            let current = manager.get(computer_id)?;
+            let network_access = action
+                .get("network_access")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(current.options.network_access);
+            Ok(json!(manager.set_options(
+                computer_id,
+                crate::computer::ComputerOptions { network_access },
+            )?))
+        }
+        "get" => Ok(json!(manager.get(computer_id)?)),
+        "status" => {
+            let computer = manager.start(computer_id)?;
+            Ok(json!({
+                "computer": computer,
+                "processes": manager.list_processes(computer_id).await?,
+                "entries": manager.list_directory(computer_id, ".")?,
+            }))
+        }
+        "list_directory" => Ok(json!(
+            manager.list_directory(
+                computer_id,
+                action
+                    .get("path")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(".")
+            )?
+        )),
+        "read_file" => {
+            let bytes = manager.read_file(computer_id, &text("path")?)?;
+            let content = String::from_utf8(bytes)
+                .map_err(|_| anyhow::anyhow!("This file is not valid UTF-8 text."))?;
+            Ok(json!({ "content": content }))
+        }
+        "write_file" => {
+            let content = action
+                .get("content")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| anyhow::anyhow!("File content is required."))?;
+            manager.write_file(computer_id, &text("path")?, content.as_bytes())?;
+            Ok(json!({ "ok": true }))
+        }
+        "create_directory" => {
+            manager.create_directory(computer_id, &text("path")?)?;
+            Ok(json!({ "ok": true }))
+        }
+        "delete_path" => {
+            manager.delete_path(computer_id, &text("path")?)?;
+            Ok(json!({ "ok": true }))
+        }
+        "move_path" => {
+            manager.move_path(computer_id, &text("from")?, &text("to")?)?;
+            Ok(json!({ "ok": true }))
+        }
+        "processes" => Ok(json!(manager.list_processes(computer_id).await?)),
+        "process_info" => Ok(json!(
+            manager
+                .process_info(computer_id, &text("process_id")?)
+                .await?
+        )),
+        "start_process" => Ok(
+            json!({ "process_id": manager.start_process(computer_id, &text("command")?).await? }),
+        ),
+        "process_stdin" => {
+            let input = action
+                .get("input")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| anyhow::anyhow!("Process input is required."))?;
+            manager
+                .write_process_stdin(computer_id, &text("process_id")?, input.as_bytes())
+                .await?;
+            Ok(json!({ "ok": true }))
+        }
+        "stop_process" => Ok(json!(
+            manager
+                .stop_process(computer_id, &text("process_id")?)
+                .await?
+        )),
+        _ => anyhow::bail!("Unsupported computer action: {name}"),
+    }
+}
 
 async fn serve<W>(message: ClientMessage, stdout: &mut W) -> Result<()>
 where
@@ -2840,6 +3137,15 @@ mod core_command_tests {
         assert!(dashboard["git"].is_object());
         assert!(dashboard["recent_tasks"].is_array());
         assert!(dashboard["active_teammates"].is_array());
+        for id in ["proposals", "sources", "triggers", "groups", "presence"] {
+            let value: serde_json::Value =
+                serde_json::from_str(&execute_core_command(id, None).unwrap()).unwrap();
+            assert!(value.is_array(), "{id} should return a record list");
+        }
+        let notifications: serde_json::Value =
+            serde_json::from_str(&execute_core_command("notifications", None).unwrap()).unwrap();
+        assert!(notifications["notifications"].is_array());
+        assert!(notifications["unread"].is_number());
     }
 
     #[test]

@@ -83,6 +83,7 @@ export function TeammateChat({
   onHighlight,
   onChoose,
   onCancelTask,
+  onApproveTask,
   onToggle,
 }: {
   name: string;
@@ -103,6 +104,7 @@ export function TeammateChat({
   onHighlight: (index: number) => void;
   onChoose: (index: number) => void;
   onCancelTask: () => void;
+  onApproveTask: () => void;
   onToggle: (id: string) => void;
 }) {
   const { stdout } = useStdout();
@@ -176,8 +178,13 @@ export function TeammateChat({
       {taskId ? (
         <Box marginTop={1} flexDirection="row" columnGap={3} flexWrap="wrap">
           <ActionRow
-            actions={[{ id: "cancel", label: "cancel task", keyName: "ctrl+c" }]}
-            onAction={onCancelTask}
+            actions={[
+              ...(taskStatus === "waiting_for_approval"
+                ? [{ id: "approve", label: "approve task", keyName: "a" }]
+                : []),
+              { id: "cancel", label: "cancel task", keyName: "ctrl+c" },
+            ]}
+            onAction={(action) => action === "approve" ? onApproveTask() : onCancelTask()}
             active={active}
           />
           <Text color={theme.faint}>{taskId.slice(0, 13)}</Text>

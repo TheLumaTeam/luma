@@ -8,6 +8,14 @@ export type NativeDeps = {
 
 export function createNativeMethods({ call, subscribe }: NativeDeps): Partial<Window["luma"]> {
   const methods = {
+    computerRequest: async (action: Record<string, unknown>) => {
+      const response = await call<{ type: string; data?: { result?: unknown; message?: string } }>("core_request", {
+        message: { type: "computer_request", data: { request_id: crypto.randomUUID(), action } },
+      });
+      if (response.type === "error") throw new Error(response.data?.message ?? "Computer request failed.");
+      if (response.type !== "computer_result") throw new Error("Unexpected response to computer request.");
+      return response.data?.result;
+    },
     getWorkspace: () => call<{ path: string }>("get_workspace"),
     getDefaultWorkspace: () => call<{ path: string }>("get_default_workspace"),
     chooseProjectWorkspace: () => call<{ path: string | null; canceled?: boolean }>("choose_project_workspace"),

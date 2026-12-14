@@ -3,6 +3,7 @@ mod autostart;
 mod budget;
 mod chats;
 mod commands;
+pub mod computer;
 mod config;
 mod context;
 mod continuity;
@@ -203,6 +204,17 @@ async fn run() -> Result<()> {
     // ========================================================
 
     let mut tools = tools::code_registry();
+    let computer_manager = computer::ComputerManager::open_default()?;
+    let computer = computer_manager.get_or_create_for_owner("luma-code", "Luma Code Computer")?;
+    let computer_lease = computer_manager.acquire(&computer.id)?;
+    let computer = computer_manager.start(&computer.id)?;
+    let computer_workspace = computer.workspace.clone();
+    tools::computer::register(
+        &mut tools,
+        computer_manager.clone(),
+        computer.clone(),
+        computer_lease,
+    )?;
     plugins::register_enabled_tools(&mut tools)?;
     mcp::register_enabled_tools(&mut tools)?;
 
@@ -230,6 +242,10 @@ async fn run() -> Result<()> {
     // ========================================================
 
     let mut agent = Agent::new(model, react, tools, history, galaxy);
+    agent.add_system_context(format!(
+        "# Your Luma Computer\n\nYou have a persistent isolated computer with workspace `{}`. Use `computer_inspect` to inspect its files and processes, and `computer_control` to manage its filesystem and terminal. Its files persist between Code sessions. Terminal network access is disabled.",
+        computer_workspace.display()
+    ));
     agent.set_permission_profile(code_permissions(&tool_names));
 
     // ========================================================
@@ -353,6 +369,17 @@ async fn run_desktop_server() -> Result<()> {
     // ========================================================
 
     let mut tools = tools::code_registry();
+    let computer_manager = computer::ComputerManager::open_default()?;
+    let computer = computer_manager.get_or_create_for_owner("luma-code", "Luma Code Computer")?;
+    let computer_lease = computer_manager.acquire(&computer.id)?;
+    let computer = computer_manager.start(&computer.id)?;
+    let computer_workspace = computer.workspace.clone();
+    tools::computer::register(
+        &mut tools,
+        computer_manager.clone(),
+        computer.clone(),
+        computer_lease,
+    )?;
     plugins::register_enabled_tools(&mut tools)?;
     mcp::register_enabled_tools(&mut tools)?;
 
@@ -380,6 +407,10 @@ async fn run_desktop_server() -> Result<()> {
     // ========================================================
 
     let mut agent = Agent::new(model.clone(), react, tools, history, galaxy);
+    agent.add_system_context(format!(
+        "# Your Luma Computer\n\nYou have a persistent isolated computer with workspace `{}`. Use `computer_inspect` to inspect its files and processes, and `computer_control` to manage its filesystem and terminal. Its files persist between Code sessions. Terminal network access is disabled.",
+        computer_workspace.display()
+    ));
     agent.set_permission_profile(code_permissions(&tool_names));
 
     // ========================================================
@@ -437,9 +468,18 @@ async fn run_desktop_server() -> Result<()> {
     // Desktop protocol
     // ========================================================
 
-    desktop::DesktopServer::new(session, input_tx, cancel, model, confirmation_tx, runtime)
-        .run(event_rx)
-        .await?;
+    desktop::DesktopServer::new(
+        session,
+        input_tx,
+        cancel,
+        model,
+        confirmation_tx,
+        runtime,
+        computer_manager,
+        computer.id,
+    )
+    .run(event_rx)
+    .await?;
 
     Ok(())
 }

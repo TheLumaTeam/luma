@@ -44,7 +44,7 @@ type PendingRequest = {
     | "agents" | "agent_saved" | "agent_deleted" | "tasks" | "task_saved" | "task_deleted" | "task_actions" | "task_actions_reconciled" | "approvals" | "approval_resolved"
     | "memory" | "memory_saved" | "memory_deleted" | "schedules" | "schedule_saved" | "schedule_deleted" | "event_triggers" | "event_trigger_saved" | "event_trigger_deleted" | "runtime_events" | "usage_summary" | "runtime_subscribed" | "agent_presence" | "browser_view" | "groups" | "group_transcript"
     | "plugins" | "plugin_saved" | "plugin_deleted" | "mcp_servers" | "mcp_catalog_result" | "mcp_saved" | "mcp_deleted"
-    | "history_list" | "commands" | "command_output";
+    | "history_list" | "commands" | "command_output" | "computer_result";
   resolve: (value: ServerEvent) => void;
   reject: (reason?: unknown) => void;
 };
@@ -1247,6 +1247,17 @@ app.whenReady().then(async () => {
     const response = await requestLuma("agents", (request_id) => ({ type: "agents_list", data: { request_id } }));
     if (response.type !== "agents") throw new Error("Unexpected response to agents_list.");
     return response.data.agents;
+  });
+
+  handleIpc("luma:computer-request", async (_event, action: Record<string, unknown>) => {
+    if (!action || typeof action !== "object" || typeof action.action !== "string") {
+      throw new Error("A valid computer action is required.");
+    }
+    const response = await requestLuma("computer_result", (request_id) => ({
+      type: "computer_request", data: { request_id, action },
+    }), 30_000);
+    if (response.type !== "computer_result") throw new Error("Unexpected response to computer_request.");
+    return response.data.result;
   });
 
   handleIpc("luma:create-agent", async (_event, input: { name: string; description?: string | null; kind: AgentKind; configuration?: AgentConfiguration; welcome?: boolean }) => {

@@ -49,6 +49,7 @@
             "agent_1"
           ],
           "system_fallback": false,
+          "sound": false,
           "customized": true
         }
       }
@@ -203,6 +204,7 @@
           "quiet_end": "08:00",
           "muted_agents": [],
           "system_fallback": true,
+          "sound": true,
           "customized": false
         }
       }

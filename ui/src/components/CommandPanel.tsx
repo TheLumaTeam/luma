@@ -56,6 +56,11 @@ const empty: Partial<Record<PanelId, string>> = {
   git: "No changed files.",
   mcp: "No MCP servers are configured. Add one with luma mcp.",
   plugins: "No plugins are installed. Add one with luma plugins.",
+  notifications: "No notifications. New activity from Teammates will appear here.",
+  proposals: "No open suggestions from Teammates.",
+  sources: "No event sources. Add a watched folder or webhook from /sources.",
+  triggers: "No event triggers. Add one from /triggers.",
+  groups: "No Teammate groups have been created.",
 };
 
 const isDiffView = (view: string) => view.startsWith("diff");
@@ -68,6 +73,7 @@ export function CommandPanel({
   onRun,
   onAttach,
   onAction,
+  onOpenTask,
   onDismissNotice,
   onClose,
 }: {
@@ -78,10 +84,11 @@ export function CommandPanel({
   onRun: (id: string, query: string | null) => void;
   onAttach: (path: string) => void;
   onAction: (
-    action: "task_cancel" | "task_retry" | "approval_resolve",
+    action: "task_cancel" | "task_retry" | "task_approve" | "approval_resolve" | "mcp_set_enabled" | "mcp_remove" | "plugin_set_enabled" | "plugin_uninstall" | "schedule_set_enabled" | "schedule_delete" | "memory_delete" | "history_restore" | "notification_read" | "proposal_resolve" | "source_set_enabled" | "source_delete" | "trigger_set_enabled" | "trigger_delete",
     id: string,
     allowed?: boolean,
   ) => void;
+  onOpenTask?: (taskId: string) => void;
   onDismissNotice: () => void;
   onClose: () => void;
 }) {
@@ -160,10 +167,10 @@ export function CommandPanel({
 
   useEffect(() => setOutputOffset(0), [records.length, shown.preview]);
   useEffect(() => {
-    if (id !== "tasks" && id !== "approvals" && id !== "monitor") return;
+    if (id !== "tasks" && id !== "approvals" && id !== "monitor" && id !== "mcp") return;
     const interval = setInterval(
       () => onRunRef.current(id, null),
-      id === "monitor" ? 5_000 : 3_000,
+      id === "monitor" || id === "mcp" ? 5_000 : 3_000,
     );
     return () => clearInterval(interval);
   }, [id]);
@@ -203,6 +210,22 @@ export function CommandPanel({
     const recordId = String(record.id);
     if (action === "approve") onAction("approval_resolve", recordId, true);
     else if (action === "deny") onAction("approval_resolve", recordId, false);
+    else if (action === "toggle") onAction("mcp_set_enabled", recordId, record.enabled !== true);
+    else if (action === "remove") onAction("mcp_remove", recordId);
+    else if (action === "plugin_toggle") onAction("plugin_set_enabled", recordId, record.enabled !== true);
+    else if (action === "plugin_remove") onAction("plugin_uninstall", recordId);
+    else if (action === "schedule_toggle") onAction("schedule_set_enabled", recordId, record.enabled !== true);
+    else if (action === "schedule_remove") onAction("schedule_delete", recordId);
+    else if (action === "memory_remove") onAction("memory_delete", recordId);
+    else if (action === "notification_read") onAction("notification_read", recordId);
+    else if (action === "proposal_accept") onAction("proposal_resolve", recordId, true);
+    else if (action === "proposal_dismiss") onAction("proposal_resolve", recordId, false);
+    else if (action === "source_toggle") onAction("source_set_enabled", recordId, record.enabled !== true);
+    else if (action === "source_remove") onAction("source_delete", recordId);
+    else if (action === "trigger_toggle") onAction("trigger_set_enabled", recordId, record.enabled !== true);
+    else if (action === "trigger_remove") onAction("trigger_delete", recordId);
+    else if (action === "history_restore") onAction("history_restore", recordId);
+    else if (action === "approve_task") onAction("task_approve", recordId);
     else if (action === "cancel") onAction("task_cancel", recordId);
     else if (action === "retry") onAction("task_retry", recordId);
     else if (action === "attach") onAttach(String(record.path));
@@ -308,6 +331,42 @@ export function CommandPanel({
       act(letter === "a" ? "approve" : "deny", active);
       return;
     }
+    if (id === "tasks" && letter === "a" && active?.status === "waiting_for_approval") {
+      act("approve_task", active);
+      return;
+    }
+    if (id === "mcp" && (letter === "e" || letter === "x")) {
+      act(letter === "e" ? "toggle" : "remove", active);
+      return;
+    }
+    if (id === "plugins" && (letter === "e" || letter === "x")) {
+      act(letter === "e" ? "plugin_toggle" : "plugin_remove", active);
+      return;
+    }
+    if (id === "schedules" && (letter === "e" || letter === "x")) {
+      act(letter === "e" ? "schedule_toggle" : "schedule_remove", active);
+      return;
+    }
+    if (id === "memory" && letter === "x") {
+      act("memory_remove", active);
+      return;
+    }
+    if (id === "notifications" && letter === "r") {
+      act("notification_read", active);
+      return;
+    }
+    if (id === "proposals" && (letter === "a" || letter === "d")) {
+      act(letter === "a" ? "proposal_accept" : "proposal_dismiss", active);
+      return;
+    }
+    if ((id === "sources" || id === "triggers") && (letter === "e" || letter === "x")) {
+      act(letter === "e" ? (id === "sources" ? "source_toggle" : "trigger_toggle") : (id === "sources" ? "source_remove" : "trigger_remove"), active);
+      return;
+    }
+    if (id === "history" && letter === "r") {
+      act("history_restore", active);
+      return;
+    }
     if (id === "tasks" && (letter === "c" || letter === "r")) {
       act(letter === "c" ? "cancel" : "retry", active);
       return;
@@ -400,7 +459,8 @@ export function CommandPanel({
             onIndexChange={select}
             onActivate={(rowId) => {
               const record = records[rows.findIndex((row) => row.id === rowId)];
-              if (record && rowActivation(id) === "open") open(record, true);
+              if (record && id === "tasks" && typeof record.id === "string") onOpenTask?.(record.id);
+              else if (record && rowActivation(id) === "open") open(record, true);
             }}
             active
             keys={false}
@@ -439,9 +499,18 @@ export function CommandPanel({
         <KeyHints
           hints={[
             ...(rows.length ? ["↑↓ select"] : []),
+            ...(id === "tasks" && rows.length ? ["enter details"] : []),
             ...(diffing ? ["n/p next/previous change"] : []),
             ...(total > PAGE ? ["pgup/pgdn scroll"] : []),
             ...(id !== "tasks" && !rows.length && list !== null ? ["ctrl+f filter"] : []),
+            ...(id === "mcp" && rows.length ? ["e enable/disable", "x remove"] : []),
+            ...(id === "plugins" && rows.length ? ["e enable/disable", "x uninstall"] : []),
+            ...(id === "schedules" && rows.length ? ["e pause/resume", "x delete"] : []),
+            ...(id === "memory" && rows.length ? ["x forget"] : []),
+            ...(id === "notifications" && rows.length ? ["r mark read"] : []),
+            ...(id === "proposals" && rows.length ? ["a accept", "d dismiss"] : []),
+            ...((id === "sources" || id === "triggers") && rows.length ? ["e enable/pause", "x remove"] : []),
+            ...(id === "history" && rows.length ? ["r restore"] : []),
           ]}
           close={{ label: "esc close", onClose }}
         />

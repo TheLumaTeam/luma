@@ -3,6 +3,7 @@ pub mod autostart;
 pub mod budget;
 pub mod chats;
 pub mod commands;
+pub mod computer;
 pub mod config;
 pub mod context;
 pub mod continuity;

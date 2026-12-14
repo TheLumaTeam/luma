@@ -6,19 +6,20 @@ export type PanelId =
   | "git" | "files" | "find_files" | "search" | "doctor" | "monitor" | "teammates"
   | "tasks" | "approvals" | "schedules" | "memory" | "history" | "history_show"
   | "history_delete" | "history_prune" | "workspace" | "status" | "version" | "tools"
-  | "skills" | "plugins" | "mcp" | "context";
+  | "skills" | "plugins" | "mcp" | "context" | "notifications" | "proposals"
+  | "sources" | "triggers" | "groups" | "presence" | "usage";
 
 export function panelKind(id: PanelId): "records" | "preview" | "info" {
-  if (["tasks", "approvals", "schedules", "memory", "history"].includes(id)) return "records";
+  if (["tasks", "approvals", "schedules", "memory", "history", "mcp", "plugins", "notifications", "proposals", "sources", "triggers", "groups"].includes(id)) return "records";
   return ["git", "files", "find_files", "search"].includes(id) ? "preview" : "info";
 }
 
 /**
- * What a click or Enter on a row does. Approving a request or cancelling a
- * task must be deliberate, so there it only selects.
+ * What a click or Enter on a row does. Task details may be opened, but
+ * approvals remain selection-only so a click can never resolve one.
  */
 export function rowActivation(id: PanelId): "select" | "open" {
-  return id === "files" || id === "find_files" ? "open" : "select";
+  return id === "files" || id === "find_files" || id === "tasks" ? "open" : "select";
 }
 
 export type PanelRecord = Record<string, unknown>;
@@ -29,6 +30,7 @@ const RETRYABLE = ["failed", "interrupted"];
 export function recordActions(id: PanelId, record: PanelRecord): Action[] {
   if (id === "tasks" && typeof record.id === "string") {
     const status = String(record.status);
+    if (status === "waiting_for_approval") return [{ id: "approve_task", label: "approve", keyName: "a" }];
     if (CANCELLABLE.includes(status)) return [{ id: "cancel", label: "cancel", keyName: "c" }];
     if (RETRYABLE.includes(status)) return [{ id: "retry", label: "retry", keyName: "r" }];
   }
@@ -37,6 +39,42 @@ export function recordActions(id: PanelId, record: PanelRecord): Action[] {
       { id: "approve", label: "approve", keyName: "a" },
       { id: "deny", label: "deny", keyName: "d" },
     ];
+  if (id === "mcp" && typeof record.id === "string")
+    return [
+      { id: "toggle", label: record.enabled === true ? "disable" : "enable", keyName: "e" },
+      { id: "remove", label: "remove", keyName: "x" },
+    ];
+  if (id === "plugins" && typeof record.id === "string")
+    return [
+      { id: "plugin_toggle", label: record.enabled === true ? "disable" : "enable", keyName: "e" },
+      { id: "plugin_remove", label: "uninstall", keyName: "x" },
+    ];
+  if (id === "schedules" && typeof record.id === "string")
+    return [
+      { id: "schedule_toggle", label: record.enabled === true ? "pause" : "resume", keyName: "e" },
+      { id: "schedule_remove", label: "delete", keyName: "x" },
+    ];
+  if (id === "memory" && typeof record.id === "string")
+    return [{ id: "memory_remove", label: "forget", keyName: "x" }];
+  if (id === "notifications" && typeof record.id === "string" && record.read_at == null)
+    return [{ id: "notification_read", label: "mark read", keyName: "r" }];
+  if (id === "proposals" && typeof record.id === "string" && record.status === "open")
+    return [
+      { id: "proposal_accept", label: "accept", keyName: "a" },
+      { id: "proposal_dismiss", label: "dismiss", keyName: "d" },
+    ];
+  if (id === "sources" && typeof record.id === "string")
+    return [
+      { id: "source_toggle", label: record.enabled === true ? "pause" : "resume", keyName: "e" },
+      { id: "source_remove", label: "remove", keyName: "x" },
+    ];
+  if (id === "triggers" && typeof record.id === "string")
+    return [
+      { id: "trigger_toggle", label: record.enabled === true ? "disable" : "enable", keyName: "e" },
+      { id: "trigger_remove", label: "remove", keyName: "x" },
+    ];
+  if (id === "history" && typeof record.id === "string")
+    return [{ id: "history_restore", label: "restore", keyName: "r" }];
   if (typeof record.path !== "string") return [];
   if (id === "files" || id === "find_files")
     return record.directory === true

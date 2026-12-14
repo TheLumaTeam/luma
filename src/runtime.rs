@@ -4664,6 +4664,15 @@ mod tests {
     /// worker constructs per task are described here the same way.
     fn test_capabilities(tool: &str) -> crate::tools::ToolCapabilities {
         match tool {
+            "computer_inspect" => crate::tools::ToolCapabilities {
+                read_only: true,
+                builtin: true,
+                ..Default::default()
+            },
+            "computer_control" => crate::tools::ToolCapabilities {
+                builtin: true,
+                ..Default::default()
+            },
             "save_memory" | "recall_memory" | "message_user" | "message_teammate" => {
                 crate::tools::ToolCapabilities {
                     luma_scoped: true,

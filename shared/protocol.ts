@@ -440,6 +440,8 @@ export interface NotificationSettings {
   muted_agents: string[];
   /** Show notifications through macOS when no desktop app is running. */
   system_fallback: boolean;
+  /** Play a sound for notifications that need the user. */
+  sound: boolean;
   /** False until saved once; lets clients migrate older preferences. */
   customized: boolean;
 }
@@ -476,7 +478,7 @@ export interface VoiceVoiceInfo {
   has_config: boolean;
 }
 
-export type VoiceDownloadKind = "stt_model" | "tts_voice";
+export type VoiceDownloadKind = "stt_model" | "tts_voice" | "tts_engine";
 export type VoiceDownloadState = "downloading" | "done" | "failed" | "cancelled";
 
 export interface VoiceDownloadInfo {
@@ -543,7 +545,7 @@ export interface VoiceTurn {
 }
 
 function isVoiceDownloadInfo(value: unknown): value is VoiceDownloadInfo {
-  return isRecord(value) && isString(value.id) && (value.kind === "stt_model" || value.kind === "tts_voice")
+  return isRecord(value) && isString(value.id) && (value.kind === "stt_model" || value.kind === "tts_voice" || value.kind === "tts_engine")
     && isString(value.title) && isString(value.description) && typeof value.size_bytes === "number"
     && typeof value.installed === "boolean";
 }
@@ -608,6 +610,7 @@ export type ClientMessage =
   | { type: "get_session" }
   | { type: "get_commands"; data: { request_id: string } }
   | { type: "run_command"; data: { request_id: string; id: string; query: string | null } }
+  | { type: "computer_request"; data: { request_id: string; action: Record<string, unknown> } }
   | { type: "get_setup_config"; data: { request_id: string } }
   | { type: "save_setup_config"; data: { request_id: string; config: AppConfigInput } }
   | { type: "get_providers"; data: { request_id: string } }
@@ -648,6 +651,7 @@ export type ClientMessage =
   | { type: "tasks_list"; data: { request_id: string; agent_id: string | null; limit: number | null } }
   | { type: "task_create"; data: { request_id: string; agent_id: string; request: string; title: string | null; workspace: string | null; recover_on_restart: boolean; conversation_id?: string | null } }
   | { type: "task_cancel"; data: { request_id: string; id: string } }
+  | { type: "task_approve"; data: { request_id: string; id: string } }
   | { type: "check_in_set"; data: { request_id: string; agent_id: string | null } }
   | { type: "browser_view"; data: { request_id: string; agent_id: string } }
   | { type: "browser_take_control"; data: { request_id: string; agent_id: string } }
@@ -700,6 +704,7 @@ export type ClientMessage =
   | { type: "notification_settings_get"; data: { request_id: string } }
   | { type: "notification_settings_save"; data: { request_id: string; settings: NotificationSettings } }
   | { type: "gateway_autostart"; data: { request_id: string; enabled?: boolean | null } }
+  | { type: "gateway_control"; data: { request_id: string; action: "status" | "start" | "stop" | "restart" } }
   | { type: "event_sources_list"; data: { request_id: string; agent_id?: string | null } }
   | { type: "event_source_create"; data: { request_id: string; agent_id: string; kind: EventSourceKind; title: string; workspace?: string | null } }
   | { type: "event_source_set_enabled"; data: { request_id: string; id: string; enabled: boolean } }
@@ -749,6 +754,7 @@ export type ServerEvent =
   | { type: "session"; data: { session: SessionView } }
   | { type: "commands"; data: { request_id: string; commands: CommandDescriptor[] } }
   | { type: "command_output"; data: { request_id: string; id: string; content: string } }
+  | { type: "computer_result"; data: { request_id: string; result: unknown } }
   | { type: "error"; data: { request_id: string | null; message: string; category: "transient" | "fatal" | "initialization_failed" } }
   | { type: "setup_config"; data: { request_id: string; config: AppConfig } }
   | { type: "setup_saved"; data: { request_id: string } }
@@ -802,6 +808,7 @@ export type ServerEvent =
   | { type: "notifications_marked"; data: { request_id: string; changed: number; unread: number } }
   | { type: "notification_settings"; data: { request_id: string; settings: NotificationSettings } }
   | { type: "gateway_autostart"; data: { request_id: string; status: AutostartStatus } }
+  | { type: "gateway_control"; data: { request_id: string; running: boolean } }
   | { type: "event_sources"; data: { request_id: string; sources: EventSourceRecord[] } }
   /** `token` is set only when a webhook source is created, the one time it is shown. */
   | { type: "event_source_saved"; data: { request_id: string; source: EventSourceRecord; token: string | null } }
@@ -1121,7 +1128,7 @@ export function isNotificationSettings(value: unknown): value is NotificationSet
   return isRecord(value) && typeof value.enabled === "boolean" && typeof value.quiet_hours_enabled === "boolean"
     && isString(value.quiet_start) && isString(value.quiet_end)
     && Array.isArray(value.muted_agents) && value.muted_agents.every(isString)
-    && typeof value.system_fallback === "boolean" && typeof value.customized === "boolean";
+    && typeof value.system_fallback === "boolean" && typeof value.sound === "boolean" && typeof value.customized === "boolean";
 }
 
 export function isEventSourceRecord(value: unknown): value is EventSourceRecord {
@@ -1169,6 +1176,7 @@ export function parseServerEvent(line: string): ServerEvent {
       && data.commands.every((item) => isRecord(item) && isString(item.id) && isString(item.command)
         && isString(item.description) && isString(item.category) && isNullableString(item.shortcut)); break;
     case "command_output": valid = isString(data.request_id) && isString(data.id) && isString(data.content); break;
+    case "computer_result": valid = isString(data.request_id) && "result" in data; break;
     case "error": valid = isNullableString(data.request_id) && isString(data.message)
       && ["transient", "fatal", "initialization_failed"].includes(String(data.category)); break;
     case "setup_config": valid = isString(data.request_id) && isAppConfig(data.config); break;
@@ -1229,6 +1237,7 @@ export function parseServerEvent(line: string): ServerEvent {
     case "notifications_marked": valid = isString(data.request_id) && isNumber(data.changed) && isNumber(data.unread); break;
     case "notification_settings": valid = isString(data.request_id) && isNotificationSettings(data.settings); break;
     case "gateway_autostart": valid = isString(data.request_id) && isAutostartStatus(data.status); break;
+    case "gateway_control": valid = isString(data.request_id) && typeof data.running === "boolean"; break;
     case "event_sources": valid = isString(data.request_id) && Array.isArray(data.sources) && data.sources.every(isEventSourceRecord); break;
     case "event_source_saved": valid = isString(data.request_id) && isEventSourceRecord(data.source) && isNullableString(data.token); break;
     case "event_source_deleted": valid = isString(data.request_id) && typeof data.deleted === "boolean"; break;

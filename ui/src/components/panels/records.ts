@@ -9,7 +9,14 @@ const isRecord = (item: unknown): item is PanelRecord => typeof item === "object
 export function parseRecords(id: PanelId, output: string): PanelRecord[] {
   try {
     const parsed: unknown = JSON.parse(output);
-    if (Array.isArray(parsed)) return parsed.filter(isRecord);
+    if (Array.isArray(parsed)) {
+      if (id === "plugins")
+        return parsed.flatMap((item) => {
+          if (!Array.isArray(item) || !isRecord(item[0]) || !isRecord(item[1])) return [];
+          return [{ ...item[1], ...item[0], id: item[0].id, enabled: item[0].enabled }];
+        });
+      return parsed.filter(isRecord);
+    }
     if (isRecord(parsed))
       return Object.values(parsed)
         .flatMap((value) => (Array.isArray(value) ? value : []))

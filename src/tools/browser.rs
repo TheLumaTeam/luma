@@ -29,12 +29,23 @@ const MAX_TIMEOUT_MS: u64 = 60_000;
 pub struct BrowserAutomate {
     /// Without one, every call starts a fresh browser that keeps nothing.
     profile: Option<BrowserProfile>,
+    /// Optional computer workspace. Ordinary Teammate browsing uses the task
+    /// workspace, while Luma Computer keeps browser downloads with its files.
+    workspace: Option<PathBuf>,
 }
 
 impl BrowserAutomate {
     pub fn persistent(profile: BrowserProfile) -> Self {
         Self {
             profile: Some(profile),
+            workspace: None,
+        }
+    }
+
+    pub fn persistent_in_workspace(profile: BrowserProfile, workspace: PathBuf) -> Self {
+        Self {
+            profile: Some(profile),
+            workspace: Some(workspace),
         }
     }
 }
@@ -93,7 +104,10 @@ impl Tool for BrowserAutomate {
             }
             None => None,
         };
-        let workspace = std::env::current_dir().context("could not determine task workspace")?;
+        let workspace = match &self.workspace {
+            Some(workspace) => workspace.clone(),
+            None => std::env::current_dir().context("could not determine task workspace")?,
+        };
         let workspace = workspace
             .canonicalize()
             .context("could not resolve task workspace")?;
@@ -695,6 +709,15 @@ fn run_playwright(input: BrowserInput, workspace: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn persistent_browser_can_run_inside_a_computer_workspace() {
+        let workspace = tempfile::tempdir().unwrap();
+        let profile = BrowserProfile::for_agent("computer_browser_test").unwrap();
+        let browser =
+            BrowserAutomate::persistent_in_workspace(profile, workspace.path().to_path_buf());
+        assert_eq!(browser.workspace.as_deref(), Some(workspace.path()));
+    }
 
     #[test]
     fn validates_bounded_step_sequences_and_selectors() {

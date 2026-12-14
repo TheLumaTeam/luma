@@ -6,6 +6,7 @@ pub mod browser_session;
 pub mod cache;
 pub mod code;
 pub mod code_intelligence;
+pub mod computer;
 pub mod delegation;
 pub mod developer;
 pub mod filesystem;

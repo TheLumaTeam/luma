@@ -190,7 +190,7 @@ describe("nothing overflows 48 columns", () => {
     await fits(
       <>
         <TeammateChat name={long} lines={[{ id: "u", role: "user", content: wide }, { id: "s", role: "status", content: long }]} loading={false} older taskId={`task_${long}`}
-          taskStatus="waiting_for_approval" input={long} cursor={3} question={null} questionIndex={0} active expanded={{}} onHighlight={noop} onChoose={noop} onCancelTask={noop} onToggle={noop} />
+          taskStatus="waiting_for_approval" input={long} cursor={3} question={null} questionIndex={0} active expanded={{}} onHighlight={noop} onChoose={noop} onCancelTask={noop} onApproveTask={noop} onToggle={noop} />
         <PlaceFooter left={long} back={{ label: "esc back to Teammates", onBack: noop }} />
       </>,
     );

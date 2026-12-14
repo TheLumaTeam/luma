@@ -130,6 +130,15 @@ pub async fn stop() -> Result<()> {
     Ok(())
 }
 
+/// Stop the detached gateway without writing to stdout. Protocol clients use
+/// this so a status message cannot corrupt their JSONL response stream.
+pub async fn stop_silently() -> Result<()> {
+    if is_running().await {
+        stop_and_wait().await?;
+    }
+    Ok(())
+}
+
 /// Stop a running gateway without printing: `desktop-server` calls this and
 /// its stdout carries the JSONL protocol.
 async fn stop_and_wait() -> Result<()> {
@@ -254,14 +263,23 @@ async fn deliver_notifications(store: RuntimeStore, hub: NotifierHub, shutdown: 
                     &store,
                     hub.receiver_count() > 0,
                     |notification| {
-                        if let Ok(line) = serde_json::to_string(notification) {
-                            let _ = hub.send(line);
+                        let sound = store
+                            .notification_settings()
+                            .map(|settings| settings.wants_sound(notification))
+                            .unwrap_or(false);
+                        if let Ok(mut value) = serde_json::to_value(notification) {
+                            value["sound"] = sound.into();
+                            let _ = hub.send(value.to_string());
                         }
                     },
                     |notification| {
                         let notification = notification.clone();
+                        let sound = store
+                            .notification_settings()
+                            .map(|settings| settings.wants_sound(&notification))
+                            .unwrap_or(false);
                         tokio::task::spawn_blocking(move || {
-                            if let Err(error) = crate::notifications::show_with_system(&notification) {
+                            if let Err(error) = crate::notifications::show_with_system(&notification, sound) {
                                 tracing::warn!(%error, "could not show a system notification");
                             }
                         });

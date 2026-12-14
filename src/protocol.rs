@@ -77,6 +77,12 @@ pub enum ClientMessage {
         query: Option<String>,
     },
 
+    /// Inspect or operate the persistent Code computer from the desktop UI.
+    ComputerRequest {
+        request_id: String,
+        action: serde_json::Value,
+    },
+
     // -- Setup ---------------------------------------------------------
     GetSetupConfig {
         request_id: String,
@@ -205,6 +211,11 @@ pub enum ClientMessage {
         conversation_id: Option<String>,
     },
     TaskCancel {
+        request_id: String,
+        id: String,
+    },
+    /// Approve the sole pending tool request belonging to a task.
+    TaskApprove {
         request_id: String,
         id: String,
     },
@@ -460,6 +471,11 @@ pub enum ClientMessage {
         #[serde(default)]
         enabled: Option<bool>,
     },
+    /// Inspect or control the detached Teammates gateway process.
+    GatewayControl {
+        request_id: String,
+        action: String,
+    },
     /// Workspace and webhook event sources. Additive: `event_sources`.
     EventSourcesList {
         request_id: String,
@@ -612,6 +628,7 @@ impl ClientMessage {
             | Self::TasksList { request_id, .. }
             | Self::TaskCreate { request_id, .. }
             | Self::TaskCancel { request_id, .. }
+            | Self::TaskApprove { request_id, .. }
             | Self::TaskSteer { request_id, .. }
             | Self::RuntimeSubscribe { request_id }
             | Self::AgentPresenceList { request_id }
@@ -663,6 +680,7 @@ impl ClientMessage {
             | Self::NotificationSettingsGet { request_id }
             | Self::NotificationSettingsSave { request_id, .. }
             | Self::GatewayAutostart { request_id, .. }
+            | Self::GatewayControl { request_id, .. }
             | Self::EventSourcesList { request_id, .. }
             | Self::EventSourceCreate { request_id, .. }
             | Self::EventSourceSetEnabled { request_id, .. }
@@ -685,6 +703,7 @@ impl ClientMessage {
             | Self::RuntimeCapabilities { request_id } => Some(request_id),
             Self::GetCommands { request_id } => Some(request_id),
             Self::RunCommand { request_id, .. } => Some(request_id),
+            Self::ComputerRequest { request_id, .. } => Some(request_id),
         }
     }
 }
@@ -731,6 +750,7 @@ impl ClientMessage {
             Self::GetSession
             | Self::GetCommands { .. }
             | Self::RunCommand { .. }
+            | Self::ComputerRequest { .. }
             | Self::GetSetupConfig { .. }
             | Self::SaveSetupConfig { .. }
             | Self::GetProviders { .. }
@@ -752,6 +772,7 @@ impl ClientMessage {
             | Self::TasksList { .. }
             | Self::TaskCreate { .. }
             | Self::TaskCancel { .. }
+            | Self::TaskApprove { .. }
             | Self::TaskSteer { .. }
             | Self::TaskAnswerQuestion { .. }
             | Self::TaskRetry { .. }
@@ -791,6 +812,7 @@ impl ClientMessage {
             | Self::NotificationSettingsGet { .. }
             | Self::NotificationSettingsSave { .. }
             | Self::GatewayAutostart { .. }
+            | Self::GatewayControl { .. }
             | Self::EventSourcesList { .. }
             | Self::EventSourceCreate { .. }
             | Self::EventSourceSetEnabled { .. }
@@ -866,6 +888,11 @@ pub enum ServerEvent {
         request_id: String,
         id: String,
         content: String,
+    },
+
+    ComputerResult {
+        request_id: String,
+        result: serde_json::Value,
     },
 
     // -- Setup ---------------------------------------------------------
@@ -1103,6 +1130,10 @@ pub enum ServerEvent {
         request_id: String,
         status: crate::autostart::AutostartStatus,
     },
+    GatewayControl {
+        request_id: String,
+        running: bool,
+    },
     EventSources {
         request_id: String,
         sources: Vec<crate::event_sources::EventSourceRecord>,
@@ -1268,6 +1299,24 @@ mod tests {
         let decoded: ClientMessage = decode(line.trim_end()).unwrap();
 
         assert_eq!(decoded.request_id(), Some("abc-123"));
+
+        let gateway = ClientMessage::GatewayControl {
+            request_id: "gateway-1".into(),
+            action: "restart".into(),
+        };
+        let decoded = decode(&encode(&gateway).unwrap()).unwrap();
+        assert_eq!(decoded.request_id(), Some("gateway-1"));
+        assert!(
+            matches!(decoded, ClientMessage::GatewayControl { action, .. } if action == "restart")
+        );
+        let event = ServerEvent::GatewayControl {
+            request_id: "gateway-1".into(),
+            running: true,
+        };
+        assert_eq!(
+            serde_json::to_value(event).unwrap()["type"],
+            "gateway_control"
+        );
     }
 
     #[test]
@@ -1401,6 +1450,10 @@ mod tests {
     #[test]
     fn task_and_extension_management_requests_keep_their_request_ids() {
         let requests = [
+            ClientMessage::TaskApprove {
+                request_id: "task-approve".into(),
+                id: "task-1".into(),
+            },
             ClientMessage::TaskRename {
                 request_id: "task-rename".into(),
                 id: "task-1".into(),

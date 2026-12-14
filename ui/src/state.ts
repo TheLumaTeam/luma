@@ -93,6 +93,7 @@ export interface UiState {
   commandLoading: boolean;
   commandError: string | null;
   runtimeNotices: RuntimeEvent[];
+  planText: string | null;
   modelPicker: {
     scope: "global" | "session";
     stage: "providers" | "models";
@@ -143,5 +144,6 @@ export const initialState: UiState = {
   commandLoading: false,
   commandError: null,
   runtimeNotices: [],
+  planText: null,
   modelPicker: null,
 };

@@ -154,7 +154,7 @@ describe("TeammateSettings", () => {
 describe("TeammateChat", () => {
   const props = {
     name: "Ada", lines: [], loading: false, older: false, taskId: null, taskStatus: null, input: "", cursor: 0,
-    question: null, active: true, questionIndex: 0, onHighlight: () => {}, onChoose: () => {}, onCancelTask: () => {}, expanded: {}, onToggle: () => {},
+    question: null, active: true, questionIndex: 0, onHighlight: () => {}, onChoose: () => {}, onCancelTask: () => {}, onApproveTask: () => {}, expanded: {}, onToggle: () => {},
   };
   test("looks like the main chat: no names, markers or buttons", async () => {
     const view = await mount(
@@ -171,10 +171,13 @@ describe("TeammateChat", () => {
     // No line names the speaker.
     expect(view.text().split("\n").map((line) => line.trim())).not.toContain("Ada");
   });
-  test("a task waiting for approval points to /approvals, with no prompt here", async () => {
-    const view = await mount(<TeammateChat {...props} taskId="abcdef123456" taskStatus="waiting_for_approval" />);
-    expect(view.text().replace(/\s+/g, " ")).toContain("/approvals");
-    expect(view.text()).not.toContain("1. Yes");
+  test("a task waiting for approval can be approved in its own chat", async () => {
+    let approved = 0;
+    const view = await mount(<TeammateChat {...props} taskId="abcdef123456" taskStatus="waiting_for_approval" onApproveTask={() => approved++} />);
+    expect(view.text()).toContain("approve task a");
+    await view.clickOn("approve task");
+    expect(approved).toBe(1);
+    expect(view.text()).not.toContain("/approvals");
   });
   test("a running task can be cancelled by click, and says its id", async () => {
     let cancelled = 0;

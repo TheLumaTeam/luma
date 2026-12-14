@@ -15,3 +15,11 @@ test("a malformed notification is rejected", () => {
   bad.data.notifications[0]!.priority = "loud";
   expect(() => parseServerEvent(JSON.stringify(bad))).toThrow();
 });
+
+test("gateway control status is validated", () => {
+  expect(parseServerEvent(JSON.stringify({ type: "gateway_control", data: { request_id: "gateway-1", running: true } }))).toEqual({
+    type: "gateway_control",
+    data: { request_id: "gateway-1", running: true },
+  });
+  expect(() => parseServerEvent(JSON.stringify({ type: "gateway_control", data: { request_id: "gateway-1", running: "yes" } }))).toThrow();
+});
