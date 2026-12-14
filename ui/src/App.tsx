@@ -10,7 +10,7 @@ import { sessionClient, useSession } from "./session";
 import { Message } from "./components/Message";
 import { Composer } from "./components/Composer";
 import { ToolRun } from "./components/ToolRun";
-import { Viewport, fillsScreen } from "./components/Viewport";
+import { Viewport, fillsScreen, type ViewportSize } from "./components/Viewport";
 import { ApprovalPrompt } from "./components/ApprovalPrompt";
 import { ExitPrompt } from "./components/ExitPrompt";
 import { changeNotShown } from "./approval";
@@ -35,6 +35,11 @@ import {
   formatChatPrompt,
   type ChatAttachment,
 } from "../../shared/attachments";
+
+/** The most messages a full screen keeps laid out to scroll through. */
+const MAX_SCROLLED_MESSAGES = 400;
+/** Lines one notch of the mouse wheel scrolls. */
+const WHEEL_LINES = 3;
 
 const shortPath = (path: string) => {
   const home = homedir();
@@ -77,7 +82,6 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [attachmentMode, setAttachmentMode] = useState(false);
   const [attachmentError, setAttachmentError] = useState("");
-  const [fullScreen, setFullScreen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [conversationSearchOpen, setConversationSearchOpen] = useState(false);
   const [switcherMode, setSwitcherMode] = useState<
@@ -117,6 +121,26 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
   const [transcriptOffset, setTranscriptOffset] = useState(0);
   const rootElement = useRef<DOMElement>(null);
   const { stdout } = useStdout();
+  // Full screen is where the transcript scrolls by line, so a terminal starts
+  // there; Ctrl+F returns to the inline view.
+  const [fullScreen, setFullScreen] = useState(Boolean(stdout.isTTY));
+  /** Lines the full-screen transcript is scrolled up from its end. */
+  const [scrollLines, setScrollLines] = useState(0);
+  const [size, setSize] = useState<ViewportSize>({ view: 0, content: 0 });
+  const rowElements = useRef(new Map<string, DOMElement>());
+  const maxScroll = Math.max(0, size.content - size.view);
+  const scroll = Math.min(scrollLines, maxScroll);
+  const scrollTo = (lines: number) =>
+    setScrollLines(Math.max(0, Math.min(maxScroll, lines)));
+  const measured = (next: ViewportSize) => {
+    // Output growing below a reader who has scrolled up must not move what
+    // they are reading.
+    const grew = next.content - size.content;
+    if (grew > 0 && size.content > 0) setScrollLines((lines) => (lines > 0 ? lines + grew : lines));
+    setSize((previous) =>
+      previous.view === next.view && previous.content === next.content ? previous : next,
+    );
+  };
   const recentMessages = state.messages;
   const clientCommands = [
     {
@@ -147,13 +171,17 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
       (own) => !state.commands.some((command) => command.command === own.command),
     ),
   ];
+  const argumentContext = {
+    chats: state.archivedChats.map((chat) => ({ id: chat.id, title: chat.title })),
+    models: [
+      ...new Set(
+        [state.session.model, ...(state.modelPicker?.models.map((model) => model.id) ?? [])].filter(
+          (model) => model && model !== "unknown",
+        ),
+      ),
+    ],
+  };
   const messageWindowSize = Math.max(5, (stdout.rows || 24) - 12);
-  const messageEnd =
-    transcriptOffset > 0
-      ? Math.max(0, recentMessages.length - transcriptOffset)
-      : recentMessages.length;
-  const visibleMessageStart = Math.max(0, messageEnd - messageWindowSize);
-  const visibleMessages = recentMessages.slice(visibleMessageStart, messageEnd);
   const busy =
     state.status === "thinking" ||
     state.status === "working" ||
@@ -210,7 +238,13 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
       );
   };
   const jumpToMessage = (index: number) => {
-    setTranscriptOffset(Math.max(0, recentMessages.length - index - 1));
+    const row = rowElements.current.get(recentMessages[index]?.id ?? "");
+    if (fillScreen && row?.yogaNode) {
+      // Put the message at the top of the window.
+      scrollTo(size.content - size.view - row.yogaNode.getComputedTop());
+    } else {
+      setTranscriptOffset(Math.max(0, recentMessages.length - index - 1));
+    }
     setFocusedMessageIndex(index);
     setConversationSearchOpen(false);
   };
@@ -221,7 +255,10 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
 
   // What is being approved sits at the end of the transcript.
   useEffect(() => {
-    if (state.confirmation) setTranscriptOffset(0);
+    if (state.confirmation) {
+      setTranscriptOffset(0);
+      setScrollLines(0);
+    }
   }, [state.confirmation]);
 
   useEffect(() => {
@@ -229,7 +266,10 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
   }, [commandPanel]);
 
   useEffect(() => {
-    if (recentMessages.length === 0) setTranscriptOffset(0);
+    if (recentMessages.length === 0) {
+      setTranscriptOffset(0);
+      setScrollLines(0);
+    }
   }, [recentMessages.length]);
 
   useEffect(() => {
@@ -271,6 +311,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
       return;
     }
     if (
+      state.modelPicker ||
       commandPaletteOpen ||
       conversationSearchOpen ||
       switcherMode ||
@@ -379,6 +420,13 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
       }
       return;
     }
+    if (fillScreen && !state.modelPicker) {
+      const page = Math.max(1, size.view - 2);
+      if (key.end) return void scrollTo(0);
+      if (key.home) return void scrollTo(maxScroll);
+      if (key.pageUp) return void scrollTo(scroll + page);
+      if (key.pageDown) return void scrollTo(scroll - page);
+    }
     if (!state.modelPicker && key.end) {
       setTranscriptOffset(0);
       return;
@@ -418,6 +466,10 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     ) return;
     if (event.action === "wheel") {
       if (!contains(rootElement.current)) return;
+      if (fillScreen) {
+        scrollTo(scroll + (event.wheelDirection === "down" ? -WHEEL_LINES : WHEEL_LINES));
+        return;
+      }
       setTranscriptOffset((offset) =>
         Math.max(
           0,
@@ -439,10 +491,22 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
     overlayOpen,
   });
   useTerminalFullscreen(fillScreen);
+  // The inline view shows a window of messages; a full screen scrolls by line
+  // through (nearly) all of them.
+  const messageEnd =
+    !fillScreen && transcriptOffset > 0
+      ? Math.max(0, recentMessages.length - transcriptOffset)
+      : recentMessages.length;
+  const visibleMessageStart = fillScreen
+    ? Math.max(0, recentMessages.length - MAX_SCROLLED_MESSAGES)
+    : Math.max(0, messageEnd - messageWindowSize);
+  const visibleMessages = recentMessages.slice(visibleMessageStart, messageEnd);
 
   async function attachFile(pathInput: string) {
     try {
-      const workspace = await realpath(process.cwd());
+      // The core's workspace, which a switch changes without moving this
+      // process's own directory.
+      const workspace = await realpath(state.session.workspace || process.cwd());
       const target = await realpath(resolve(workspace, pathInput));
       const relativePath = relative(workspace, target);
       if (
@@ -547,7 +611,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
             </Box>
           ) : null}
 
-          <Viewport fill={fillScreen}>
+          <Viewport fill={fillScreen} scroll={scroll} onMeasure={measured}>
             {!hasConversation ? (
               <Opening
                 path={shortPath(state.session.workspace)}
@@ -562,7 +626,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                 onReopen={restoreChat}
               />
             ) : null}
-            {transcriptOffset > 0 ? (
+            {!fillScreen && transcriptOffset > 0 ? (
               <Text color={theme.faint}>
                 Older messages. Press End for latest.
               </Text>
@@ -606,15 +670,28 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
                 state.status === "streaming" &&
                 message.id === recentMessages[recentMessages.length - 1]?.id;
               return (
-                <Message
+                <Box
                   key={message.id}
-                  message={message}
-                  streaming={isStreamingMessage}
-                  reviewing={message.id === reviewedId}
-                />
+                  flexDirection="column"
+                  ref={(element) => {
+                    if (element) rowElements.current.set(message.id, element);
+                    else rowElements.current.delete(message.id);
+                  }}
+                >
+                  <Message
+                    message={message}
+                    streaming={isStreamingMessage}
+                    reviewing={message.id === reviewedId}
+                  />
+                </Box>
               );
             })}
           </Viewport>
+          {fillScreen && scroll > 0 ? (
+            <Text color={theme.faint}>
+              {`↓ ${scroll} more ${scroll === 1 ? "line" : "lines"} below · End for latest`}
+            </Text>
+          ) : null}
 
           {exitConfirmation ? (
             <ExitPrompt title="Exit Luma?" onExit={exit} onStay={() => setExitConfirmation(false)} />
@@ -820,6 +897,7 @@ export function App({ initialSetup = false }: { initialSetup?: boolean }) {
             <Box width="100%" flexDirection="column" marginTop={1}>
               <Composer
                 commands={availableCommands}
+                argumentContext={argumentContext}
                 status={state.status}
                 cancelPending={state.cancelPending}
                 question={state.question}

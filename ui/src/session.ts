@@ -51,6 +51,20 @@ export function useSession(initialSetup = false) {
     }));
   }
 
+  /**
+   * Sends a message, reporting a failure instead of throwing. Key handlers
+   * call this, and a throw there would take the whole terminal UI down.
+   */
+  function trySend(message: import("./protocol").ClientMessage): boolean {
+    try {
+      client.send(message);
+      return true;
+    } catch (error) {
+      addMessage("error", userError(error));
+      return false;
+    }
+  }
+
   function handleAgentEvent(event: AgentEvent) {
     setState((current) => {
       const messages = [...current.messages];
@@ -189,7 +203,9 @@ export function useSession(initialSetup = false) {
         messages,
         status,
         cancelPending:
-          event.type === "Cancelled" || event.type === "Finished"
+          event.type === "Cancelled" ||
+          event.type === "Finished" ||
+          event.type === "Error"
             ? false
             : current.cancelPending,
         activeTool,
@@ -468,6 +484,17 @@ export function useSession(initialSetup = false) {
         addMessage("error", event.data.message);
         setState((current) => ({
           ...current,
+          // The core is gone and nothing reconnects, so say so instead of
+          // leaving a screen whose every action fails.
+          ...(!client.connected && current.connection === "connected"
+            ? {
+                connection: "failed" as const,
+                connectionError: event.data.message,
+                confirmation: null,
+                question: null,
+                cancelPending: false,
+              }
+            : {}),
           ...(current.commandLoading
             ? { commandLoading: false, commandError: event.data.message }
             : {}),
@@ -478,6 +505,9 @@ export function useSession(initialSetup = false) {
               }
             : {}),
           status: "error",
+          // A refused or failed cancel must not leave the composer waiting
+          // for a stop that is never coming.
+          cancelPending: false,
           modelPicker: current.modelPicker
             ? {
                 ...current.modelPicker,
@@ -595,8 +625,8 @@ export function useSession(initialSetup = false) {
         if (
           ["thinking", "working", "streaming", "waiting"].includes(state.status)
         ) {
-          client.send({ type: "cancel" });
-          setState((current) => ({ ...current, status: "cancelling", cancelPending: true }));
+          if (trySend({ type: "cancel" }))
+            setState((current) => ({ ...current, status: "cancelling", cancelPending: true }));
         } else {
           addMessage("system", "There is no active request to cancel.");
         }
@@ -681,10 +711,14 @@ export function useSession(initialSetup = false) {
       }
     },
     refreshSessions() {
-      client.send({
-        type: "history_list",
-        data: { request_id: crypto.randomUUID() },
-      });
+      try {
+        client.send({
+          type: "history_list",
+          data: { request_id: crypto.randomUUID() },
+        });
+      } catch {
+        /* The lists shown are then those from the last refresh. */
+      }
     },
     restoreChat(id: string) {
       if (
@@ -794,17 +828,17 @@ export function useSession(initialSetup = false) {
     ) {
       const request_id = crypto.randomUUID();
       if (action === "task_cancel")
-        client.send({ type: "task_cancel", data: { request_id, id } });
+        trySend({ type: "task_cancel", data: { request_id, id } });
       else if (action === "task_retry")
-        client.send({ type: "task_retry", data: { request_id, id } });
+        trySend({ type: "task_retry", data: { request_id, id } });
       else
-        client.send({
+        trySend({
           type: "approval_resolve",
           data: { request_id, id, allowed: Boolean(allowed) },
         });
     },
     confirm(allowed: boolean) {
-      client.send({ type: "confirm", data: { allowed } });
+      if (!trySend({ type: "confirm", data: { allowed } })) return;
       setState((current) => ({
         ...current,
         confirmation: null,
@@ -814,12 +848,23 @@ export function useSession(initialSetup = false) {
     /** Switches auto mode on, then approves the pending command. */
     approveAndAuto() {
       answered.current = state.confirmation;
-      sendApproveAndAuto((message) => client.send(message));
+      try {
+        sendApproveAndAuto((message) => client.send(message));
+      } catch (error) {
+        answered.current = null;
+        addMessage("error", userError(error));
+        return;
+      }
       setState((current) => ({ ...current, confirmation: null, status: "working" }));
     },
     /** Rejects, then ends the turn so the user can say what to do instead. */
     denyAndStop() {
-      sendDenyAndStop((message) => client.send(message));
+      try {
+        sendDenyAndStop((message) => client.send(message));
+      } catch (error) {
+        addMessage("error", userError(error));
+        return;
+      }
       setState((current) => ({
         ...current,
         confirmation: null,
@@ -829,13 +874,13 @@ export function useSession(initialSetup = false) {
     },
     answerQuestion(questionId: string, answer: string) {
       if (!answer.trim()) return;
-      client.send({
+      trySend({
         type: "answer_question",
         data: { question_id: questionId, answer: answer.trim() },
       });
     },
     cancel() {
-      client.send({ type: "cancel" });
+      if (!trySend({ type: "cancel" })) return;
       setState((current) => ({ ...current, status: "cancelling", cancelPending: true }));
     },
     selectProvider(provider: SupportedProvider, apiKey?: string) {
@@ -875,12 +920,12 @@ export function useSession(initialSetup = false) {
       modelRequests.current = { cached, fresh };
       // Saved models show at once; the provider's reply adds any new ones.
       if (cached) {
-        client.send({
+        trySend({
           type: "get_models",
           data: { request_id: cached, ...request, cached: true },
         });
       }
-      client.send({
+      trySend({
         type: "get_models",
         data: { request_id: fresh, ...request },
       });
@@ -936,18 +981,25 @@ export function useSession(initialSetup = false) {
               ),
       };
       if (picker.scope === "session") {
-        client.send({
-          type: "set_session_model",
-          data: { request_id: crypto.randomUUID(), model: config.model },
-        });
-        setState((current) => ({ ...current, modelPicker: null }));
+        if (
+          trySend({
+            type: "set_session_model",
+            data: { request_id: crypto.randomUUID(), model: config.model },
+          })
+        )
+          setState((current) => ({ ...current, modelPicker: null }));
         return;
       }
       pendingModel.current = { provider: provider.id, model };
-      client.send({
-        type: "save_setup_config",
-        data: { request_id: crypto.randomUUID(), config },
-      });
+      if (
+        !trySend({
+          type: "save_setup_config",
+          data: { request_id: crypto.randomUUID(), config },
+        })
+      ) {
+        pendingModel.current = null;
+        return;
+      }
       setState((current) => ({
         ...current,
         modelPicker: current.modelPicker

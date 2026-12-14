@@ -52,6 +52,11 @@ export class LumaClient {
     return this.readyPromise;
   }
 
+  /** Whether a core is running and has said it is ready. */
+  get connected() {
+    return this.ready && this.process !== null;
+  }
+
   subscribe(listener: Listener) {
     this.listeners.add(listener);
 

@@ -1,6 +1,7 @@
 import { Box, Text, useStdout } from "ink";
 import { memo } from "react";
 
+import { splitChatPrompt } from "../../../shared/attachments";
 import type { Message as MessageType } from "../state";
 import { theme } from "../theme";
 import { Markdown } from "./Markdown";
@@ -52,12 +53,20 @@ export const Message = memo(function Message({
   reviewing = false,
 }: Props) {
   switch (message.role) {
-    case "user":
+    case "user": {
+      // Attached files go to the model, not onto the screen.
+      const attached = splitChatPrompt(message.content);
       return (
         <Box flexDirection="column" marginTop={1}>
-          <Markdown content={message.content} tone="user" />
+          <Markdown content={attached ? attached.text : message.content} tone="user" />
+          {attached ? (
+            <Text wrap="truncate-end" color={theme.dim}>
+              {safeText(`Attached: ${attached.files.join(", ")}`)}
+            </Text>
+          ) : null}
         </Box>
       );
+    }
 
     case "assistant":
     case "plan":

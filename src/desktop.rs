@@ -2375,14 +2375,14 @@ fn execute_core_command(id: &str, query: Option<&str>) -> Result<String> {
             Ok(serde_json::to_string_pretty(&json!({
                 "workspace": workspace.display().to_string(),
                 "instruction_files": instructions,
-                "available_tools": crate::tools::default_registry().names(),
+                "available_tools": crate::tools::code_registry().names(),
                 "skills": crate::tools::skills::ListSkills.execute("{}").unwrap_or_else(|error| format!("Unavailable: {error}")),
                 "saved_memory": { "project": project_memory, "user": user_memory },
                 "scope_note": "This is an inventory of context sources available to Luma. It is not a byte-for-byte dump of the private model request; provider system prompts and hidden runtime instructions are not exposed here."
             }))?)
         }
         "version" => Ok(format!("Luma Core v{}", env!("CARGO_PKG_VERSION"))),
-        "tools" => Ok(crate::tools::default_registry().names().join("\n")),
+        "tools" => Ok(crate::tools::code_registry().names().join("\n")),
         "skills" => crate::tools::skills::ListSkills.execute("{}"),
         "plugins" => Ok(serde_json::to_string_pretty(
             &crate::plugins::PluginManager.list()?,

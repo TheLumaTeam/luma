@@ -249,10 +249,18 @@ impl VoiceController {
     }
 }
 
-/// Report what the loop is doing. The session lock is released before waiting
-/// on the status channel: holding it there let a reader that fell behind (or
-/// never read, like the CLI) block `stop()` forever once the channel filled.
-/// A stopped session also stops waiting for room, so the loop can end.
+async fn status(state: &SessionState, phase: SessionPhase, activity: u8) -> SessionStatus {
+    SessionStatus {
+        phase,
+        muted: state.muted,
+        activity,
+        message: None,
+    }
+}
+
+/// Sends a status update. The session lock is released before waiting for room
+/// in the channel: holding it there stalls `stop`, `mute` and `interrupt`
+/// whenever nobody is reading statuses. A stop also ends the wait.
 async fn report(
     state: &tokio::sync::Mutex<SessionState>,
     status_tx: &mpsc::Sender<SessionStatus>,
@@ -260,19 +268,19 @@ async fn report(
     activity: u8,
     message: Option<String>,
 ) {
-    let (update, run_cancel) = {
+    let (muted, cancelled) = {
         let guard = state.lock().await;
-        let update = SessionStatus {
-            phase,
-            muted: guard.muted,
-            activity,
-            message,
-        };
-        (update, guard.run_cancel.clone())
+        (guard.muted, guard.run_cancel.clone())
+    };
+    let update = SessionStatus {
+        phase,
+        muted,
+        activity,
+        message,
     };
     tokio::select! {
         _ = status_tx.send(update) => {}
-        _ = run_cancel.cancelled() => {}
+        _ = cancelled.cancelled() => {}
     }
 }
 
@@ -835,11 +843,14 @@ mod tests {
     /// session stuck on "Thinking…".
     #[tokio::test]
     async fn a_blocking_responder_replies_instead_of_wedging_the_session() {
-        let responder_runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
+        // Dropping a runtime from inside async code panics, so keep it alive.
+        let responder_runtime: &'static tokio::runtime::Runtime = Box::leak(Box::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap(),
+        ));
         let mut session = VoiceSession::start(fake_settings(), move |turn| {
             let words = responder_runtime
                 .block_on(async move { format!("You asked: {}.", turn.transcript) });
@@ -858,10 +869,12 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), wait)
             .await
             .expect("the session never answered");
-        // Nothing here reads the status stream, as with the CLI. Give the loop
-        // time to fill it, then make sure stopping still returns.
+        // A slow test thread (a busy CI runner) lets the loop run on and fill
+        // the status channel, which used to deadlock the stop below.
         tokio::time::sleep(Duration::from_millis(300)).await;
-        tokio::time::timeout(Duration::from_secs(5), session.stop())
+        // Nobody reads the statuses here. Stopping must still go through, and
+        // a stop that never returns has to fail the test, not hang the run.
+        tokio::time::timeout(Duration::from_secs(10), session.stop())
             .await
             .expect("stopping the session hung");
 

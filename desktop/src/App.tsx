@@ -67,6 +67,7 @@ import { describeSchedule } from "./utils/describeSchedule";
 import BudgetSettings from "./components/BudgetSettings";
 import type { AgentConfiguration, AgentRecord, ApprovalRecord, CommandDescriptor, MemoryEntry, MemoryScope, ScheduleRecord, EventTriggerRecord, EventSourceRecord, TaskRecord, TaskActionRecord, RuntimeEvent, UsageSummary } from "../../shared/protocol";
 import { formatChatPrompt, type ChatAttachment } from "../../shared/attachments";
+import { completeArguments, type ArgumentContext } from "../../shared/slashArguments";
 import { MascotCustomizer } from "./components/MascotCustomizer";
 import { getProfileDisplayName, useProfileStore } from "./stores/profileStore";
 
@@ -2375,48 +2376,6 @@ function PromptInput({ inputRef, value, onChange, onKeyDown, placeholder, ariaLa
   </>;
 }
 
-function ComposerQuickSettings({ sendWithEnter, onSendWithEnterChange, autoScrollToLatest, onAutoScrollToLatestChange, showToolActivity, onShowToolActivityChange, onOpenSettings, showCodeOptions = true }: {
-  sendWithEnter: boolean;
-  onSendWithEnterChange: (value: boolean) => void;
-  autoScrollToLatest: boolean;
-  onAutoScrollToLatestChange: (value: boolean) => void;
-  showToolActivity: boolean;
-  onShowToolActivityChange: (value: boolean) => void;
-  onOpenSettings: () => void;
-  showCodeOptions?: boolean;
-}) {
-  const [open, setOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    menuRef.current?.querySelector<HTMLElement>("input, button")?.focus();
-  }, [open]);
-  useEffect(() => {
-    if (!open) return;
-    const close = (event: PointerEvent) => { if (!menuRef.current?.contains(event.target as Node)) setOpen(false); };
-    const key = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
-    document.addEventListener("pointerdown", close);
-    document.addEventListener("keydown", key);
-    return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", key); };
-  }, [open]);
-  return <div className="luma-composer-quick-settings" ref={menuRef}>
-    <button ref={triggerRef} type="button" aria-label="Prompt settings" title="Quick settings" aria-expanded={open} onKeyDown={(event) => {
-      if (["ArrowDown", "Enter", " "].includes(event.key)) { event.preventDefault(); setOpen(true); }
-    }} onClick={() => setOpen((value) => !value)}>···</button>
-    {open && <div autoFocus tabIndex={-1} className="luma-composer-quick-menu" role="group" aria-label="Prompt settings" onKeyDown={(event) => {
-      if (event.key === "Escape") { event.preventDefault(); setOpen(false); triggerRef.current?.focus(); }
-    }}>
-      <label><input type="checkbox" checked={sendWithEnter} onChange={(event) => onSendWithEnterChange(event.target.checked)} /> Enter to send</label>
-      {showCodeOptions && <>
-        <label><input type="checkbox" checked={autoScrollToLatest} onChange={(event) => onAutoScrollToLatestChange(event.target.checked)} /> Auto-scroll to latest</label>
-        <label><input type="checkbox" checked={showToolActivity} onChange={(event) => onShowToolActivityChange(event.target.checked)} /> Show tool activity</label>
-      </>}
-      <button type="button" onClick={() => { setOpen(false); onOpenSettings(); }}>Open settings…</button>
-    </div>}
-  </div>;
-}
-
 function Composer({
   thinking,
   preparing,
@@ -2437,6 +2396,7 @@ function Composer({
   onShowToolActivityChange,
   onOpenSettings,
   commands,
+  argumentContext,
 }: {
   thinking: boolean;
   preparing: boolean;
@@ -2458,6 +2418,8 @@ function Composer({
   onShowToolActivityChange: (value: boolean) => void;
   onOpenSettings: () => void;
   commands: CommandDescriptor[];
+  /** What the arguments of slash commands can be completed with. */
+  argumentContext: ArgumentContext;
 }) {
   const [selectedCommand, setSelectedCommand] = useState(0);
   const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
@@ -2468,15 +2430,27 @@ function Composer({
   const voice = useVoiceConversation();
   const openVoiceSettings = () => window.dispatchEvent(new Event("luma:open-voice-settings"));
   const hasContent = value.trim().length > 0 || attachments.length > 0;
+  // The word being typed after a command's name, when that command takes one.
+  const argument = useMemo(
+    () => (suggestionsDismissed ? null : completeArguments(value, argumentContext)),
+    [argumentContext, suggestionsDismissed, value],
+  );
   const matches = useMemo(() => {
+    if (argument) return argument.suggestions.map((item) => ({ command: item.value, description: item.note ?? "" }));
     if (suggestionsDismissed || !value.startsWith("/")) return [];
     const query = value.toLowerCase();
     const source = commands.length ? commands : SLASH_COMMANDS;
     return source.filter((item) => item.command.startsWith(query));
-  }, [commands, suggestionsDismissed, value]);
+  }, [argument, commands, suggestionsDismissed, value]);
 
   useEffect(() => setSelectedCommand(0), [value]);
   function chooseCommand(command: string) {
+    if (argument) {
+      const head = value.slice(0, argument.start) + command;
+      // Another argument can follow, so leave room for it.
+      onChange(completeArguments(`${head} `, argumentContext) ? `${head} ` : head);
+      return;
+    }
     onChange(`${command} `);
   }
 
@@ -2543,7 +2517,7 @@ function Composer({
           focus-within:border-[var(--luma-accent)]
         "
       >
-        {!thinking && <SuggestionMenu items={matches.map((item) => ({ id: item.command, label: item.command, detail: item.description }))} activeIndex={selectedCommand} onActiveChange={setSelectedCommand} onPick={(item) => chooseCommand(item.label)} ariaLabel="Slash commands" typed={value} idPrefix="code-command" />}
+        {!thinking && <SuggestionMenu items={matches.map((item) => ({ id: item.command, label: item.command, detail: item.description }))} activeIndex={selectedCommand} onActiveChange={setSelectedCommand} onPick={(item) => chooseCommand(item.label)} ariaLabel="Slash commands" typed={argument ? value.slice(argument.start) : value} idPrefix="code-command" />}
         <PromptInput
           inputRef={promptRef}
           value={value}
@@ -2573,7 +2547,9 @@ function Composer({
               event.preventDefault();
               if (matches.length > 0) {
                 const selected = matches[selectedCommand].command;
-                if (selected !== value.trim()) {
+                // A half-typed argument is completed; a whole one is sent.
+                const typed = argument ? value.slice(argument.start) : value.trim();
+                if (argument ? selected.toLowerCase() !== typed.toLowerCase() : selected !== typed) {
                   chooseCommand(selected);
                   return;
                 }
@@ -2588,7 +2564,6 @@ function Composer({
         <div className="luma-composer-actions">
           <button type="button" onClick={() => void attachFiles()} disabled={thinking || preparing || attaching} aria-label="Attach files" title="Attach text files" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[var(--luma-text-secondary)] hover:bg-[var(--luma-surface-hover)] hover:text-[var(--luma-text)] disabled:opacity-40"><PlusIcon /></button>
           <TeammateModelDropdown scope="global" onChanged={(config) => { if (config) window.dispatchEvent(new CustomEvent<SetupConfig>("luma:setup-config-changed", { detail: config })); }} onOpenAdvanced={(scope) => onChangeModel(scope)} />
-          <ComposerQuickSettings sendWithEnter={sendWithEnter} onSendWithEnterChange={onSendWithEnterChange} autoScrollToLatest={autoScrollToLatest} onAutoScrollToLatestChange={onAutoScrollToLatestChange} showToolActivity={showToolActivity} onShowToolActivityChange={onShowToolActivityChange} onOpenSettings={onOpenSettings} />
           <button type="button" className="luma-auto-mode" aria-pressed={autoMode} disabled={preparing} onClick={() => onCommand(autoMode ? "/auto off" : "/auto on")} title={autoMode ? "Auto mode is on: shell commands judged safe run without asking. Click to turn off." : "Auto mode is off: Luma asks before running shell commands. Click to let safe ones run."}>Auto</button>
           <span className="luma-composer-shortcut">{sendHint(sendWithEnter)}</span>
           {thinking ? (
@@ -2738,6 +2713,10 @@ function AgentView({ onChangeModel, sendWithEnter, onSendWithEnterChange, autoSc
   const selectChat = useWorkspaceStore((state) => state.selectChat);
   const closeChatTab = useWorkspaceStore((state) => state.closeChatTab);
   const activeChat = chats.find((chat) => chat.id === activeChatId);
+  const argumentContext = useMemo<ArgumentContext>(
+    () => ({ chats: chats.map(({ id, title }) => ({ id, title })), models: [] }),
+    [chats],
+  );
 
   useEffect(() => {
     let active = true;
@@ -2953,6 +2932,7 @@ function AgentView({ onChangeModel, sendWithEnter, onSendWithEnterChange, autoSc
         onShowToolActivityChange={onShowToolActivityChange}
         onOpenSettings={onOpenSettings}
         commands={commands}
+        argumentContext={argumentContext}
       />
     </div>
   );
@@ -4732,7 +4712,6 @@ function TeammatesPanel({ onSidebarChange, onOpenFile, onHandoffToCode, sendWith
                       }
                     }} placeholder={steerableTask?.status === "waiting_for_input" ? `Answer ${selectedAgent.name} in your own words…` : steerableTask ? `Add something while ${selectedAgent.name} works…` : `Message ${selectedAgent.name}…`} maxHeight={88} />
                     <TeammateModelDropdown key={`${selectedAgent.id}:${selectedAgent.configuration.provider}:${selectedAgent.configuration.endpoint}`} agent={selectedAgent} onChanged={() => void refresh()} onOpenAdvanced={() => setModelPickerOpen(true)} />
-                    <ComposerQuickSettings sendWithEnter={sendWithEnter} onSendWithEnterChange={onSendWithEnterChange} autoScrollToLatest={autoScrollToLatest} onAutoScrollToLatestChange={onAutoScrollToLatestChange} showToolActivity={showToolActivity} onShowToolActivityChange={onShowToolActivityChange} onOpenSettings={onOpenSettings} showCodeOptions={false} />
                     <button
                       type="button"
                       className="luma-teammate-auto-mode"
