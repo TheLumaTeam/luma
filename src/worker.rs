@@ -33,6 +33,13 @@ use crate::{
     tools,
 };
 
+fn should_restrict_enabled_tools(
+    kind: crate::runtime::AgentKind,
+    enabled_tools: &[String],
+) -> bool {
+    kind == crate::runtime::AgentKind::Teammates && !enabled_tools.is_empty()
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum WorkerCommand {
@@ -116,28 +123,36 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
         agent_record.configuration.network_access,
         task.permission_ceiling.as_ref(),
     );
-    let (computer_manager, computer_lease, computer_info) =
-        if agent_record.kind == crate::runtime::AgentKind::Teammates {
-            let manager = crate::computer::ComputerManager::open_default()?;
-            let computer = manager.get_or_create_for_owner(
-                &agent_record.id,
-                format!("{}'s computer", agent_record.name),
-            )?;
-            let lease = manager.acquire(&computer.id)?;
-            let computer = manager.set_options(
-                &computer.id,
-                crate::computer::ComputerOptions {
-                    network_access: computer_network_access,
-                },
-            )?;
-            let computer = manager.start(&computer.id)?;
-            (Some(manager), Some(lease), Some(computer))
-        } else {
-            (None, None, None)
-        };
+    let (computer_manager, computer_lease, computer_info) = if agent_record.kind
+        == crate::runtime::AgentKind::Teammates
+        && crate::install::component_enabled("computer-vm")
+    {
+        let manager = crate::computer::ComputerManager::open_default()?;
+        let computer = manager.get_or_create_for_owner(
+            &agent_record.id,
+            format!("{}'s computer", agent_record.name),
+        )?;
+        let lease = manager.acquire(&computer.id)?;
+        let computer = manager.set_options(
+            &computer.id,
+            crate::computer::ComputerOptions {
+                network_access: computer_network_access,
+                memory_mb: computer.options.memory_mb,
+                cpu_count: computer.options.cpu_count,
+                disk_gb: computer.options.disk_gb,
+            },
+        )?;
+        let computer = manager.start(&computer.id).await?;
+        (Some(manager), Some(lease), Some(computer))
+    } else {
+        (None, None, None)
+    };
     let computer_workspace = computer_info
         .as_ref()
         .map(|computer| computer.workspace.clone());
+    let computer_options = computer_info
+        .as_ref()
+        .map(|computer| computer.options.clone());
     let mut registry = if agent_record.kind == crate::runtime::AgentKind::Teammates {
         tools::teammate_registry()
     } else {
@@ -220,7 +235,10 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
         // The signed-in browser is for runs the user asked for, in chat or by
         // schedule. Work another agent or an event payload started gets the
         // throwaway one.
-        if task.permission_ceiling.is_none() && task.origin_trigger_id.is_none() {
+        if crate::install::component_enabled("browser")
+            && task.permission_ceiling.is_none()
+            && task.origin_trigger_id.is_none()
+        {
             let profile = tools::browser_session::BrowserProfile::for_agent(&agent_record.id)?;
             let browser = match computer_workspace.as_ref() {
                 Some(workspace) => tools::browser::BrowserAutomate::persistent_in_workspace(
@@ -247,7 +265,12 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
     // A Teammate still owns its Code tools, web access and attached skills;
     // inheriting global context only adds shared defaults and connectors.
     let enabled_tools = agent_record.configuration.enabled_tools.as_slice();
-    if !enabled_tools.is_empty() {
+    // Tool selection is a Teammate customization. Code agents are expected to
+    // have the complete coding registry; applying a saved Teammate-style
+    // enabled_tools allowlist here can silently reduce Code to only its core
+    // built-ins (for example filesystem, Pages, and Computer tools).
+    let restrict_enabled_tools = should_restrict_enabled_tools(agent_record.kind, enabled_tools);
+    if restrict_enabled_tools {
         // Built-in tools (collaboration, memory, skills, routines, Pages)
         // stay available; the collaboration tools registered below are all
         // built in, so they never need a denial here.
@@ -325,7 +348,7 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
             task.conversation_id.clone(),
         ));
     }
-    if !enabled_tools.is_empty() {
+    if restrict_enabled_tools {
         // The runtime only exposes explicitly configured tools. Read-only
         // policy is enforced again inside Agent before invocation.
         // Collaboration is a core Teammates capability rather than an
@@ -359,7 +382,10 @@ pub async fn run_task_worker(task_id: &str) -> Result<()> {
                 "This run uses a temporary browser session under its existing permission policy."
             };
         agent.add_system_context(format!(
-            "# Your Luma Computer\n\nYou have a persistent isolated computer with workspace `{}`. Use `computer_inspect` to inspect its files and processes, and `computer_control` to manage its filesystem and terminal. Its files persist between task runs. Terminal network access is {}. {}",
+            "# Your Luma Computer\n\nYou have a persistent Debian Linux virtual machine with {} MiB RAM, {} vCPUs, and an {} GiB virtual disk. Its workspace is `{}` and is shared with the host. Use `computer_inspect` to inspect its files and processes, and `computer_control` to manage the VM, filesystem, and terminal. Its guest disk and workspace persist between task runs. Terminal network access is {}. {}",
+            computer_options.as_ref().map_or(1024, |options| options.memory_mb),
+            computer_options.as_ref().map_or(2, |options| options.cpu_count),
+            computer_options.as_ref().map_or(8, |options| options.disk_gb),
             workspace.display(),
             if computer_network_access {
                 "enabled"
@@ -854,7 +880,7 @@ async fn generate_task_title<M: Model>(
     let request = CompletionRequest { messages: vec![
         Message { role: MessageRole::System, content: "Create a concise chat title from the user's request and assistant response. Return only the title, without quotes or punctuation at the end. Use at most 7 words.".into() },
         Message { role: MessageRole::User, content: format!("User request:\n{}\n\nAssistant response:\n{}", original_task.request, response.chars().take(2400).collect::<String>()) },
-    ] };
+    ], tools: vec![] };
     let mut stream = tokio::select! {
         _ = cancel.cancelled() => return Ok(()),
         result = model.stream(request) => result?,
@@ -1675,7 +1701,8 @@ fn computer_network_access(
 mod tests {
     use super::{
         WorkerOutput, computer_network_access, generate_task_title, identity_context,
-        settle_unstarted_task, specialization_guidance, supervise_result,
+        settle_unstarted_task, should_restrict_enabled_tools, specialization_guidance,
+        supervise_result,
     };
     use crate::model::{CompletionRequest, Model, ModelStream};
     use crate::runtime::{
@@ -1684,6 +1711,17 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     struct Titler;
+
+    #[test]
+    fn enabled_tool_selection_only_restricts_teammates() {
+        let selected = vec!["read_file".to_owned()];
+        assert!(!should_restrict_enabled_tools(AgentKind::Code, &selected));
+        assert!(should_restrict_enabled_tools(
+            AgentKind::Teammates,
+            &selected
+        ));
+        assert!(!should_restrict_enabled_tools(AgentKind::Teammates, &[]));
+    }
 
     #[test]
     fn computer_network_access_cannot_exceed_agent_or_task_permissions() {

@@ -1343,7 +1343,7 @@ where
         ];
         let mut stream = tokio::select! {
             _ = cancel.cancelled() => return Ok(None),
-            result = self.model.stream(CompletionRequest { messages }) => result?,
+            result = self.model.stream(CompletionRequest { messages, tools: vec![] }) => result?,
         };
         let mut summary = String::new();
         loop {
@@ -1488,7 +1488,7 @@ where
 
         let mut stream = tokio::select! {
             _ = cancel.cancelled() => return Ok(String::new()),
-            result = self.model.stream(CompletionRequest { messages }) => result?,
+            result = self.model.stream(CompletionRequest { messages, tools: vec![] }) => result?,
         };
 
         let mut response = String::new();
@@ -2198,7 +2198,10 @@ before updating them.
         let verdict = async {
             let mut stream = self
                 .model
-                .stream(CompletionRequest { messages })
+                .stream(CompletionRequest {
+                    messages,
+                    tools: vec![],
+                })
                 .await
                 .ok()?;
             let mut reply = String::new();
@@ -2350,7 +2353,10 @@ before updating them.
         let verdict = async {
             let mut stream = self
                 .model
-                .stream(CompletionRequest { messages })
+                .stream(CompletionRequest {
+                    messages,
+                    tools: vec![],
+                })
                 .await
                 .ok()?;
             let mut reply = String::new();

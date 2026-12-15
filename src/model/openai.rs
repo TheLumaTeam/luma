@@ -3,7 +3,8 @@ use async_trait::async_trait;
 use futures_util::StreamExt;
 use reqwest::Client;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::{debug, error, info};
 
@@ -11,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::{
     context::MessageRole,
-    model::{CompletionRequest, Model, ModelStream, Usage},
+    model::{CompletionRequest, Model, ModelStream, ToolDefinition, Usage},
 };
 
 #[derive(Clone)]
@@ -80,6 +81,38 @@ struct ChatRequest {
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     stream_options: Option<StreamOptions>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<ApiTool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_choice: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+struct ApiTool {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    function: ApiFunction,
+}
+
+#[derive(Serialize)]
+struct ApiFunction {
+    name: String,
+    description: String,
+    parameters: Value,
+}
+
+fn api_tools(tools: Vec<ToolDefinition>) -> Vec<ApiTool> {
+    tools
+        .into_iter()
+        .map(|tool| ApiTool {
+            kind: "function",
+            function: ApiFunction {
+                name: tool.name,
+                description: tool.description,
+                parameters: tool.input_schema,
+            },
+        })
+        .collect()
 }
 
 #[derive(Serialize, Clone, Copy)]
@@ -157,6 +190,42 @@ fn parse_sse_event(event: &str) -> Option<String> {
     None
 }
 
+fn collect_tool_call_deltas(event: &str, calls: &mut BTreeMap<usize, (String, String)>) {
+    for line in event.lines().map(str::trim) {
+        let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(data) else {
+            continue;
+        };
+        let Some(items) = value["choices"][0]["delta"]["tool_calls"]
+            .as_array()
+            .or_else(|| value["choices"][0]["message"]["tool_calls"].as_array())
+        else {
+            continue;
+        };
+        for item in items {
+            let index = item["index"].as_u64().unwrap_or(0) as usize;
+            let entry = calls.entry(index).or_default();
+            if let Some(name) = item["function"]["name"].as_str() {
+                entry.0.push_str(name);
+            }
+            if let Some(arguments) = item["function"]["arguments"].as_str() {
+                entry.1.push_str(arguments);
+            }
+        }
+    }
+}
+
+fn finish_tool_calls(calls: &mut BTreeMap<usize, (String, String)>) -> Option<String> {
+    let (_, (name, arguments)) = calls.first_key_value()?;
+    let input: Value =
+        serde_json::from_str(arguments).unwrap_or_else(|_| Value::String(arguments.clone()));
+    let response = json!({"type":"tool", "name":name, "input":input}).to_string();
+    calls.clear();
+    Some(response)
+}
+
 /// Extract token usage from an SSE event, if present.
 fn parse_usage_event(event: &str) -> Option<Usage> {
     for line in event.lines() {
@@ -218,6 +287,7 @@ impl Model for OpenAICompatibleModel {
         if let Ok(mut usage) = self.usage.lock() {
             *usage = None;
         }
+        let tools = api_tools(request.tools);
         let messages = request
             .messages
             .into_iter()
@@ -246,6 +316,8 @@ impl Model for OpenAICompatibleModel {
                     include_usage: true,
                 },
             ),
+            tool_choice: (!tools.is_empty()).then_some("auto"),
+            tools,
         };
 
         let mut response = self.send(&body).await?;
@@ -297,8 +369,12 @@ impl Model for OpenAICompatibleModel {
         // Network chunks are NOT guaranteed to line up with SSE events,
         // so we keep a buffer between chunks.
         let stream = futures_util::stream::unfold(
-            (byte_stream, String::new()),
-            move |(mut byte_stream, mut buffer)| {
+            (
+                byte_stream,
+                String::new(),
+                BTreeMap::<usize, (String, String)>::new(),
+            ),
+            move |(mut byte_stream, mut buffer, mut tool_calls)| {
                 let usage_tracker = usage_tracker.clone();
                 async move {
                     loop {
@@ -320,13 +396,15 @@ impl Model for OpenAICompatibleModel {
                                         *guard = Some(usage);
                                     }
 
+                                    collect_tool_call_deltas(&event, &mut tool_calls);
+
                                     if let Some(text) = parse_sse_event(&event) {
                                         output.push_str(&text);
                                     }
                                 }
 
                                 if !output.is_empty() {
-                                    return Some((Ok(output), (byte_stream, buffer)));
+                                    return Some((Ok(output), (byte_stream, buffer, tool_calls)));
                                 }
 
                                 // We received only a partial event.
@@ -334,7 +412,10 @@ impl Model for OpenAICompatibleModel {
                             }
 
                             Some(Err(error)) => {
-                                return Some((Err(error.into()), (byte_stream, buffer)));
+                                return Some((
+                                    Err(error.into()),
+                                    (byte_stream, buffer, tool_calls),
+                                ));
                             }
 
                             None => {
@@ -346,12 +427,18 @@ impl Model for OpenAICompatibleModel {
                                     *guard = Some(usage);
                                 }
 
-                                let output = parse_sse_event(&buffer).unwrap_or_default();
+                                let mut output = parse_sse_event(&buffer).unwrap_or_default();
+                                collect_tool_call_deltas(&buffer, &mut tool_calls);
+                                if output.is_empty()
+                                    && let Some(tool_action) = finish_tool_calls(&mut tool_calls)
+                                {
+                                    output = tool_action;
+                                }
 
                                 if !output.is_empty() {
                                     buffer.clear();
 
-                                    return Some((Ok(output), (byte_stream, buffer)));
+                                    return Some((Ok(output), (byte_stream, buffer, tool_calls)));
                                 }
 
                                 return None;
@@ -413,7 +500,10 @@ mod usage_tests {
 
     async fn run(model: &OpenAICompatibleModel) -> String {
         let mut stream = model
-            .stream(CompletionRequest { messages: vec![] })
+            .stream(CompletionRequest {
+                messages: vec![],
+                tools: vec![],
+            })
             .await
             .unwrap();
         let mut text = String::new();
@@ -447,5 +537,45 @@ mod usage_tests {
         // Rejected once, then remembered for later calls.
         assert_eq!(seen.len(), 3);
         assert!(seen[2].get("stream_options").is_none());
+    }
+}
+
+#[cfg(test)]
+mod native_tool_tests {
+    use super::{ToolDefinition, api_tools, collect_tool_call_deltas, finish_tool_calls};
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn maps_luma_tools_to_openai_function_definitions() {
+        let tools = api_tools(vec![ToolDefinition {
+            name: "read_file".into(),
+            description: "Read a file".into(),
+            input_schema: json!({"type":"object", "properties":{"path":{"type":"string"}}}),
+        }]);
+        let value = serde_json::to_value(&tools).unwrap();
+        assert_eq!(value[0]["type"], "function");
+        assert_eq!(value[0]["function"]["name"], "read_file");
+        assert_eq!(
+            value[0]["function"]["parameters"]["properties"]["path"]["type"],
+            "string"
+        );
+    }
+
+    #[test]
+    fn assembles_fragmented_openai_tool_calls_into_luma_actions() {
+        let mut calls = BTreeMap::new();
+        collect_tool_call_deltas(
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read_","arguments":"{\"path\":\""}}]}}]}"#,
+            &mut calls,
+        );
+        collect_tool_call_deltas(
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"file","arguments":"src/main.rs\"}"}}]}}]}"#,
+            &mut calls,
+        );
+        let action: Value = serde_json::from_str(&finish_tool_calls(&mut calls).unwrap()).unwrap();
+        assert_eq!(action["type"], "tool");
+        assert_eq!(action["name"], "read_file");
+        assert_eq!(action["input"]["path"], "src/main.rs");
     }
 }

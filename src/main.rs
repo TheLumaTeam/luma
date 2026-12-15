@@ -66,13 +66,14 @@ fn confirm_setup() -> Result<bool> {
         .interact()?)
 }
 
-fn code_permissions(tool_names: &[String]) -> PermissionProfile {
+fn code_permissions(tools: &tools::ToolRegistry) -> PermissionProfile {
     PermissionProfile {
-        // Installing and enabling a native integration is an explicit user
-        // choice. Its individual tool calls still require approval.
-        allow_network: tool_names
+        // Only registered tools can use the network. Network mutations still
+        // pass through the normal per-tool approval policy.
+        allow_network: tools
+            .names()
             .iter()
-            .any(|name| name.starts_with("plugin__") || name.starts_with("mcp__")),
+            .any(|name| tools.capabilities(name).requires_network),
         ..PermissionProfile::default()
     }
 }
@@ -152,12 +153,23 @@ async fn run() -> Result<()> {
         return Ok(());
     }
 
-    if args.len() == 3 && args[0] == "install-record" {
+    if (args.len() == 3 || args.len() == 4) && args[0] == "install-record" {
         return install::update_record(
             &install::record_path(),
             install::InstallRecord {
                 luma_home: Some(args[1].clone()),
-                browsers_path: Some(args[2].clone()),
+                browsers_path: (!args[2].is_empty()).then(|| args[2].clone()),
+                components: args.get(3).map(|components| {
+                    if components == "none" {
+                        Vec::new()
+                    } else {
+                        components
+                            .split(',')
+                            .filter(|component| !component.is_empty())
+                            .map(str::to_owned)
+                            .collect()
+                    }
+                }),
                 ..Default::default()
             },
         );
@@ -204,20 +216,36 @@ async fn run() -> Result<()> {
     // ========================================================
 
     let mut tools = tools::code_registry();
-    let computer_manager = computer::ComputerManager::open_default()?;
-    let computer = computer_manager.get_or_create_for_owner("luma-code", "Luma Code Computer")?;
-    let computer_lease = computer_manager.acquire(&computer.id)?;
-    let computer = computer_manager.start(&computer.id)?;
-    let computer_workspace = computer.workspace.clone();
-    tools::computer::register(
-        &mut tools,
-        computer_manager.clone(),
-        computer.clone(),
-        computer_lease,
-    )?;
+    let computer_context = if install::component_enabled("computer-vm") {
+        let computer_manager = computer::ComputerManager::open_default()?;
+        let computer =
+            computer_manager.get_or_create_for_owner("luma-code", "Luma Code Computer")?;
+        // Started on demand via `computer_control`; booting here would block
+        // startup on the guest image download.
+        let computer_lease = computer_manager.acquire(&computer.id)?;
+        tools::computer::register(
+            &mut tools,
+            computer_manager,
+            computer.clone(),
+            computer_lease,
+        )?;
+        Some(format!(
+            "# Your Luma Computer\n\nYou have a persistent Debian Linux virtual machine with {} MiB RAM, {} vCPUs, and an {} GiB virtual disk. Its workspace is `{}` and is shared with the host. Use `computer_inspect` to inspect its files and processes, and `computer_control` to manage the VM, filesystem, and terminal. Its guest disk and workspace persist between Code sessions. Terminal network access is {}. The VM is stopped until you start it with `computer_control` (action `start`); the very first start downloads the guest image and can take several minutes.",
+            computer.options.memory_mb,
+            computer.options.cpu_count,
+            computer.options.disk_gb,
+            computer.workspace.display(),
+            if computer.options.network_access {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        ))
+    } else {
+        None
+    };
     plugins::register_enabled_tools(&mut tools)?;
     mcp::register_enabled_tools(&mut tools)?;
-
     let tool_names = tools.names();
 
     // ========================================================
@@ -241,12 +269,12 @@ async fn run() -> Result<()> {
     // Agent
     // ========================================================
 
+    let permissions = code_permissions(&tools);
     let mut agent = Agent::new(model, react, tools, history, galaxy);
-    agent.add_system_context(format!(
-        "# Your Luma Computer\n\nYou have a persistent isolated computer with workspace `{}`. Use `computer_inspect` to inspect its files and processes, and `computer_control` to manage its filesystem and terminal. Its files persist between Code sessions. Terminal network access is disabled.",
-        computer_workspace.display()
-    ));
-    agent.set_permission_profile(code_permissions(&tool_names));
+    if let Some(context) = computer_context {
+        agent.add_system_context(context);
+    }
+    agent.set_permission_profile(permissions);
 
     // ========================================================
     // Channels
@@ -359,9 +387,9 @@ async fn run_desktop_server() -> Result<()> {
 
     let config = config::load_or_default()?;
 
-    // The gateway owns scheduled/background work independently from this
-    // short-lived UI protocol process.
-    gateway::ensure_running().await?;
+    // Open the shared store before accepting requests. The persistent gateway
+    // is started after the UI handshake so a cold gateway boot (including its
+    // database reconciliation) does not block the desktop connection.
     let runtime = runtime::RuntimeStore::open_default()?;
 
     // ========================================================
@@ -371,18 +399,24 @@ async fn run_desktop_server() -> Result<()> {
     let mut tools = tools::code_registry();
     let computer_manager = computer::ComputerManager::open_default()?;
     let computer = computer_manager.get_or_create_for_owner("luma-code", "Luma Code Computer")?;
-    let computer_lease = computer_manager.acquire(&computer.id)?;
-    let computer = computer_manager.start(&computer.id)?;
-    let computer_workspace = computer.workspace.clone();
-    tools::computer::register(
-        &mut tools,
-        computer_manager.clone(),
-        computer.clone(),
-        computer_lease,
-    )?;
+    if install::component_enabled("computer-vm") {
+        // A previous core process may still own the VM lease while shutting
+        // down. Never block the UI handshake waiting for that process.
+        if let Some(computer_lease) = computer_manager.try_acquire_if_available(&computer.id)? {
+            tools::computer::register(
+                &mut tools,
+                computer_manager.clone(),
+                computer.clone(),
+                computer_lease,
+            )?;
+        } else {
+            tracing::warn!(
+                "Luma Computer is busy in another session; starting Code without computer tools"
+            );
+        }
+    }
     plugins::register_enabled_tools(&mut tools)?;
     mcp::register_enabled_tools(&mut tools)?;
-
     let tool_names = tools.names();
 
     // ========================================================
@@ -406,12 +440,20 @@ async fn run_desktop_server() -> Result<()> {
     // Agent
     // ========================================================
 
+    let permissions = code_permissions(&tools);
     let mut agent = Agent::new(model.clone(), react, tools, history, galaxy);
-    agent.add_system_context(format!(
-        "# Your Luma Computer\n\nYou have a persistent isolated computer with workspace `{}`. Use `computer_inspect` to inspect its files and processes, and `computer_control` to manage its filesystem and terminal. Its files persist between Code sessions. Terminal network access is disabled.",
-        computer_workspace.display()
-    ));
-    agent.set_permission_profile(code_permissions(&tool_names));
+    if install::component_enabled("computer-vm") {
+        let computer = computer_manager.get(&computer.id)?;
+        agent.add_system_context(format!(
+            "# Your Luma Computer\n\nYou have a persistent Debian Linux virtual machine with {} MiB RAM, {} vCPUs, and an {} GiB virtual disk. Its workspace is `{}` and is shared with the host. Use `computer_inspect` to inspect its files and processes, and `computer_control` to manage the VM, filesystem, and terminal. Its guest disk and workspace persist between Code sessions. Terminal network access is {}. The VM is stopped until you start it with `computer_control` (action `start`); the very first start downloads the guest image and can take several minutes.",
+            computer.options.memory_mb,
+            computer.options.cpu_count,
+            computer.options.disk_gb,
+            computer.workspace.display(),
+            if computer.options.network_access { "enabled" } else { "disabled" }
+        ));
+    }
+    agent.set_permission_profile(permissions);
 
     // ========================================================
     // Channels
@@ -487,11 +529,30 @@ async fn run_desktop_server() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::code_permissions;
+    use crate::tools::{Tool, ToolRegistry};
+
+    struct NetworkTool;
+
+    impl Tool for NetworkTool {
+        fn name(&self) -> &str {
+            "test_network"
+        }
+        fn description(&self) -> &str {
+            "test"
+        }
+        fn execute(&self, _: &str) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+        fn requires_network(&self) -> bool {
+            true
+        }
+    }
 
     #[test]
-    fn code_enables_network_policy_only_when_external_integrations_are_enabled() {
-        assert!(!code_permissions(&["read_file".into()]).allow_network);
-        assert!(code_permissions(&["plugin__calendar__create".into()]).allow_network);
-        assert!(code_permissions(&["mcp__filesystem__read_file".into()]).allow_network);
+    fn code_enables_network_policy_only_for_registered_network_tools() {
+        let mut tools = ToolRegistry::new();
+        assert!(!code_permissions(&tools).allow_network);
+        tools.register(NetworkTool);
+        assert!(code_permissions(&tools).allow_network);
     }
 }

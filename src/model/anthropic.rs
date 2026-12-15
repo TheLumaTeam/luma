@@ -1,7 +1,10 @@
 use anyhow::{Result, anyhow};
 use futures_util::{StreamExt, stream::BoxStream};
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 use crate::{
     config::ModelConfig,
@@ -62,6 +65,53 @@ fn parse_text_event(event: &str) -> Option<String> {
     None
 }
 
+fn collect_tool_use_event(
+    event: &str,
+    calls: &mut BTreeMap<usize, (String, String)>,
+) -> Option<String> {
+    let data = event
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("data:"))?
+        .trim();
+    let value: Value = serde_json::from_str(data).ok()?;
+    match value["type"].as_str()? {
+        "content_block_start" if value["content_block"]["type"] == "tool_use" => {
+            let index = value["index"].as_u64().unwrap_or(0) as usize;
+            let block = &value["content_block"];
+            let name = block["name"].as_str()?.to_owned();
+            let input = block
+                .get("input")
+                .cloned()
+                .unwrap_or_else(|| json!({}))
+                .to_string();
+            calls.insert(index, (name, input));
+        }
+        "content_block_delta" if value["delta"]["type"] == "input_json_delta" => {
+            let index = value["index"].as_u64().unwrap_or(0) as usize;
+            if let Some((_, input)) = calls.get_mut(&index)
+                && let Some(partial) = value["delta"]["partial_json"].as_str()
+            {
+                // Anthropic starts with an empty input object; replace it when
+                // the first JSON fragment arrives rather than appending to {}.
+                if input == "{}" {
+                    input.clear();
+                }
+                input.push_str(partial);
+            }
+        }
+        "content_block_stop" => {
+            let index = value["index"].as_u64().unwrap_or(0) as usize;
+            if let Some((name, input)) = calls.remove(&index) {
+                let input: Value =
+                    serde_json::from_str(&input).unwrap_or_else(|_| Value::String(input));
+                return Some(json!({"type":"tool", "name":name, "input":input}).to_string());
+            }
+        }
+        _ => {}
+    }
+    None
+}
+
 fn build_messages(request: Vec<crate::context::Message>) -> (String, Vec<Value>) {
     let mut system = Vec::new();
     let mut messages: Vec<(String, String)> = Vec::new();
@@ -110,14 +160,32 @@ impl Model for AnthropicModel {
         let client = reqwest::Client::new();
 
         let (system, messages) = build_messages(request.messages);
+        let tools = request
+            .tools
+            .into_iter()
+            .map(|tool| {
+                json!({
+                    "name": tool.name,
+                    "description": tool.description,
+                    "input_schema": tool.input_schema,
+                })
+            })
+            .collect::<Vec<_>>();
 
-        let body = json!({
+        let mut body = json!({
             "model": self.config.name,
             "max_tokens": 4096,
             "stream": true,
             "system": system,
             "messages": messages
         });
+        if !tools.is_empty() {
+            body["tools"] = json!(tools);
+            body["tool_choice"] = json!({
+                "type": "auto",
+                "disable_parallel_tool_use": true
+            });
+        }
 
         let response = client
             .post(&self.config.endpoint)
@@ -141,8 +209,12 @@ impl Model for AnthropicModel {
 
         let usage_tracker = self.usage.clone();
         let stream = futures_util::stream::unfold(
-            (response.bytes_stream(), String::new()),
-            move |(mut bytes, mut buffer)| {
+            (
+                response.bytes_stream(),
+                String::new(),
+                BTreeMap::<usize, (String, String)>::new(),
+            ),
+            move |(mut bytes, mut buffer, mut tool_calls)| {
                 let usage_tracker = usage_tracker.clone();
                 async move {
                     loop {
@@ -150,7 +222,9 @@ impl Model for AnthropicModel {
                             Some(Ok(chunk)) => {
                                 buffer.push_str(&String::from_utf8_lossy(&chunk));
                             }
-                            Some(Err(error)) => return Some((Err(error.into()), (bytes, buffer))),
+                            Some(Err(error)) => {
+                                return Some((Err(error.into()), (bytes, buffer, tool_calls)));
+                            }
                             None => {
                                 if !buffer.is_empty() {
                                     let event = std::mem::take(&mut buffer);
@@ -173,7 +247,12 @@ impl Model for AnthropicModel {
                                     if let Some(text) =
                                         parse_text_event(&event).filter(|text| !text.is_empty())
                                     {
-                                        return Some((Ok(text), (bytes, buffer)));
+                                        return Some((Ok(text), (bytes, buffer, tool_calls)));
+                                    }
+                                    if let Some(action) =
+                                        collect_tool_use_event(&event, &mut tool_calls)
+                                    {
+                                        return Some((Ok(action), (bytes, buffer, tool_calls)));
                                     }
                                 }
                                 return None;
@@ -202,9 +281,12 @@ impl Model for AnthropicModel {
                             if let Some(text) = parse_text_event(&event) {
                                 output.push_str(&text);
                             }
+                            if let Some(action) = collect_tool_use_event(&event, &mut tool_calls) {
+                                output.push_str(&action);
+                            }
                         }
                         if !output.is_empty() {
-                            return Some((Ok(output), (bytes, buffer)));
+                            return Some((Ok(output), (bytes, buffer, tool_calls)));
                         }
                     }
                 }
@@ -221,8 +303,10 @@ impl Model for AnthropicModel {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_messages, parse_text_event, parse_usage_event};
+    use super::{build_messages, collect_tool_use_event, parse_text_event, parse_usage_event};
     use crate::context::{Message, MessageRole};
+    use serde_json::Value;
+    use std::collections::BTreeMap;
 
     #[test]
     fn includes_tool_observations_and_preserves_all_system_instructions() {
@@ -287,5 +371,29 @@ mod tests {
         assert_eq!(usage.prompt_tokens, 3210);
         assert_eq!(usage.cache_write_tokens, 200);
         assert_eq!(usage.cache_read_tokens, 3000);
+    }
+
+    #[test]
+    fn assembles_anthropic_tool_use_blocks_into_luma_actions() {
+        let mut calls = BTreeMap::new();
+        assert!(collect_tool_use_event(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"read_file\",\"input\":{}}}",
+            &mut calls,
+        ).is_none());
+        assert!(collect_tool_use_event(
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"src/main.rs\\\"}\"}}",
+            &mut calls,
+        ).is_none());
+        let action: Value = serde_json::from_str(
+            &collect_tool_use_event(
+                "data: {\"type\":\"content_block_stop\",\"index\":0}",
+                &mut calls,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(action["type"], "tool");
+        assert_eq!(action["name"], "read_file");
+        assert_eq!(action["input"]["path"], "src/main.rs");
     }
 }

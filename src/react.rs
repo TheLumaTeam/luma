@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     context::{Message, MessageRole},
-    model::{CompletionRequest, Model},
+    model::{CompletionRequest, Model, ToolDefinition},
     tools::ToolRegistry,
 };
 
@@ -43,6 +43,7 @@ pub struct ReAct<M> {
     model: M,
     tools: Vec<String>,
     tool_metadata: Vec<crate::tools::ToolMetadata>,
+    tool_definitions: Vec<ToolDefinition>,
     persona: AgentPersona,
 }
 
@@ -71,20 +72,40 @@ where
     M: Model,
 {
     pub fn new(model: M, tools: &ToolRegistry) -> Self {
+        let tool_metadata = tools.metadata();
+        let tool_definitions = tool_metadata
+            .iter()
+            .map(|tool| ToolDefinition {
+                name: tool.name.clone(),
+                description: tool.description.clone(),
+                input_schema: tool.input_schema.clone(),
+            })
+            .collect();
         Self {
             model,
             tools: tools.names(),
-            tool_metadata: tools.metadata(),
+            tool_metadata,
+            tool_definitions,
             persona: AgentPersona::Code,
         }
     }
 
     /// Construct the action selector for a user-serving personal assistant.
     pub fn new_teammate(model: M, tools: &ToolRegistry) -> Self {
+        let tool_metadata = tools.metadata();
+        let tool_definitions = tool_metadata
+            .iter()
+            .map(|tool| ToolDefinition {
+                name: tool.name.clone(),
+                description: tool.description.clone(),
+                input_schema: tool.input_schema.clone(),
+            })
+            .collect();
         Self {
             model,
             tools: tools.names(),
-            tool_metadata: tools.metadata(),
+            tool_metadata,
+            tool_definitions,
             persona: AgentPersona::Teammate,
         }
     }
@@ -96,10 +117,11 @@ where
             self.tool_metadata
                 .iter()
                 .map(|tool| {
-                    format!(
-                        "- {}\n  Description: {}\n  Model guide: {}",
-                        tool.name, tool.description, tool.guide
-                    )
+                    let mut entry = format!("- {}\n  Description: {}", tool.name, tool.description);
+                    if tool.guide != tool.description {
+                        entry.push_str(&format!("\n  Model guide: {}", tool.guide));
+                    }
+                    entry
                 })
                 .collect::<Vec<_>>()
                 .join("\n")
@@ -138,11 +160,26 @@ Return EXACTLY ONE valid JSON object for this step.
 Never use Markdown.
 Do not reveal private chain-of-thought.
 
-AVAILABLE TOOLS:
-{tools}
+NATIVE TOOL CALLING:
+When a tool is needed, invoke it through the provider's native function/tool-calling
+interface using the exact registered tool name. Do not write a tool invocation as
+ordinary assistant text when native tool calling is available. Luma will execute
+the call locally through its own registry and permission policy. If the provider
+does not support native tool calls, use the JSON tool-action format below as a
+compatibility fallback. For a final answer or plan, return the JSON object below.
 
-EXACT TOOL NAMES:
+AUTHORITATIVE TOOL INVENTORY:
+The following is the complete list of tools registered in this session. You
+may request any listed tool using its exact name; the normal permission policy
+may still require approval or deny a particular operation. Do not rely on a
+shorter list from earlier conversation turns, and never claim that only a
+subset is available. In particular, use `list_skills` to discover skills and
+`load_skill` to load a skill's instructions when relevant.
+
 {tool_names}
+
+TOOL DESCRIPTIONS AND USAGE GUIDES:
+{tools}
 
 A tool action:
 
@@ -277,6 +314,7 @@ Return JSON only."#,
                 _ = cancel.cancelled() => return Err(anyhow!("ReAct step interrupted.")),
                 result = self.model.stream(CompletionRequest {
                     messages: request_messages.clone(),
+                    tools: self.tool_definitions.clone(),
                 }) => result,
             };
             let mut stream = match stream_result {
@@ -715,11 +753,16 @@ mod tests {
     struct SequenceModel {
         responses: Arc<Mutex<VecDeque<String>>>,
         requests: Arc<Mutex<Vec<Vec<Message>>>>,
+        tool_requests: Arc<Mutex<Vec<Vec<String>>>>,
     }
 
     #[async_trait::async_trait]
     impl Model for SequenceModel {
         async fn stream(&self, request: CompletionRequest) -> Result<ModelStream> {
+            self.tool_requests
+                .lock()
+                .unwrap()
+                .push(request.tools.iter().map(|tool| tool.name.clone()).collect());
             self.requests.lock().unwrap().push(request.messages);
             let response = self.responses.lock().unwrap().pop_front().unwrap();
             Ok(Box::pin(futures_util::stream::iter([Ok(response)])))
@@ -735,8 +778,10 @@ mod tests {
                     .into(),
             ]))),
             requests: Arc::new(Mutex::new(Vec::new())),
+            tool_requests: Arc::new(Mutex::new(Vec::new())),
         };
         let requests = model.requests.clone();
+        let tool_requests = model.tool_requests.clone();
         let mut registry = ToolRegistry::new();
         registry.register(DummyTool {
             name: "ask_question".into(),
@@ -747,6 +792,7 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(action, ReActAction::Tool { name, .. } if name == "ask_question"));
+        assert_eq!(tool_requests.lock().unwrap()[0], vec!["ask_question"]);
         let captured = requests.lock().unwrap();
         assert_eq!(captured.len(), 2);
         assert!(
@@ -770,6 +816,7 @@ mod tests {
                 r#"{"type":"tool","name":"list_directory","input":"."}"#.into(),
             ]))),
             requests: Arc::new(Mutex::new(Vec::new())),
+            tool_requests: Arc::new(Mutex::new(Vec::new())),
         };
         let requests = model.requests.clone();
         let mut registry = ToolRegistry::new();
@@ -861,13 +908,34 @@ mod tests {
     }
 
     #[test]
-    fn system_prompt_includes_name_description_and_model_guide() {
+    fn system_prompt_includes_tool_descriptions_without_repeating_identical_guidance() {
         let react = react_with_tools(&["read_file"]);
         let prompt = react.system_prompt();
         assert!(prompt.contains("- read_file"));
         assert!(prompt.contains("Description:"));
-        assert!(prompt.contains("Model guide:"));
+        assert!(!prompt.contains("Model guide:"));
         assert!(prompt.contains("Luma Code"));
+    }
+
+    #[test]
+    fn code_prompt_puts_the_complete_registered_tool_inventory_first() {
+        let registry = crate::tools::code_registry();
+        let react = ReAct::new(MockModel, &registry);
+        let prompt = react.system_prompt();
+        let inventory = prompt
+            .split("TOOL DESCRIPTIONS AND USAGE GUIDES:")
+            .next()
+            .expect("inventory section should precede descriptions");
+
+        assert!(inventory.contains("AUTHORITATIVE TOOL INVENTORY:"));
+        assert!(inventory.contains("`load_skill`"));
+        assert!(inventory.contains("`list_skills`"));
+        for name in registry.names() {
+            assert!(
+                inventory.contains(&name),
+                "the model-facing inventory is missing registered tool {name}"
+            );
+        }
     }
 
     #[test]

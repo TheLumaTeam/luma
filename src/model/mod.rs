@@ -126,7 +126,9 @@ impl Model for DynamicModel {
         let model = active.model.clone();
         const MAX_ATTEMPTS: usize = 3;
         let messages = request.messages;
-        let (stream, attempt) = open_with_retries(model.clone(), messages.clone(), 1).await?;
+        let tools = request.tools;
+        let (stream, attempt) =
+            open_with_retries(model.clone(), messages.clone(), tools.clone(), 1).await?;
 
         // A failed stream can be restarted only before any text has escaped
         // to the caller. Once output is emitted, retrying would duplicate it.
@@ -136,14 +138,14 @@ impl Model for DynamicModel {
             prices: self.prices.clone(),
         };
         let output = futures_util::stream::unfold(
-            (stream, model, messages, attempt, false, recorder),
-            |(mut stream, model, messages, mut attempt, emitted, recorder)| async move {
+            (stream, model, messages, tools, attempt, false, recorder),
+            |(mut stream, model, messages, tools, mut attempt, emitted, recorder)| async move {
                 loop {
                     match stream.next().await {
                         Some(Ok(chunk)) => {
                             return Some((
                                 Ok(chunk),
-                                (stream, model, messages, attempt, true, recorder),
+                                (stream, model, messages, tools, attempt, true, recorder),
                             ));
                         }
                         Some(Err(error))
@@ -159,8 +161,13 @@ impl Model for DynamicModel {
                                     prices: recorder.prices.clone(),
                                 });
                             }
-                            match open_with_retries(model.clone(), messages.clone(), attempt + 1)
-                                .await
+                            match open_with_retries(
+                                model.clone(),
+                                messages.clone(),
+                                tools.clone(),
+                                attempt + 1,
+                            )
+                            .await
                             {
                                 Ok((retry_stream, retry_attempt)) => {
                                     stream = retry_stream;
@@ -169,7 +176,15 @@ impl Model for DynamicModel {
                                 Err(retry_error) => {
                                     return Some((
                                         Err(retry_error),
-                                        (stream, model, messages, MAX_ATTEMPTS, true, recorder),
+                                        (
+                                            stream,
+                                            model,
+                                            messages,
+                                            tools,
+                                            MAX_ATTEMPTS,
+                                            true,
+                                            recorder,
+                                        ),
                                     ));
                                 }
                             }
@@ -177,7 +192,7 @@ impl Model for DynamicModel {
                         Some(Err(error)) => {
                             return Some((
                                 Err(error),
-                                (stream, model, messages, attempt, true, recorder),
+                                (stream, model, messages, tools, attempt, true, recorder),
                             ));
                         }
                         None => return None,
@@ -205,6 +220,7 @@ impl Model for DynamicModel {
 async fn open_with_retries(
     model: Arc<dyn Model>,
     messages: Vec<Message>,
+    tools: Vec<ToolDefinition>,
     mut attempt: usize,
 ) -> Result<(ModelStream, usize)> {
     const MAX_ATTEMPTS: usize = 3;
@@ -212,6 +228,7 @@ async fn open_with_retries(
         match model
             .stream(CompletionRequest {
                 messages: messages.clone(),
+                tools: tools.clone(),
             })
             .await
         {
@@ -264,6 +281,15 @@ fn is_retryable_provider_error(message: &str) -> bool {
 
 pub struct CompletionRequest {
     pub messages: Vec<Message>,
+    /// Luma-owned tools available to the model for this step.
+    pub tools: Vec<ToolDefinition>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub input_schema: serde_json::Value,
 }
 
 /// Token counts for one completion, normalized across providers.
@@ -342,7 +368,10 @@ mod retry_tests {
         };
 
         let mut output = model
-            .stream(CompletionRequest { messages: vec![] })
+            .stream(CompletionRequest {
+                messages: vec![],
+                tools: vec![],
+            })
             .await
             .unwrap();
         assert_eq!(output.next().await.unwrap().unwrap(), "recovered");
@@ -471,7 +500,10 @@ mod meter_tests {
 
     async fn open(model: &DynamicModel) -> ModelStream {
         model
-            .stream(CompletionRequest { messages: vec![] })
+            .stream(CompletionRequest {
+                messages: vec![],
+                tools: vec![],
+            })
             .await
             .unwrap()
     }

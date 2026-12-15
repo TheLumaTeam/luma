@@ -5,7 +5,7 @@ The authoritative source for which tools exist is `src/tools/mod.rs`
 against the source; the registry is the single place tool availability is
 decided so Code and Teammates cannot silently diverge.
 
-## Core / Code tool set
+## Core tool set
 
 See `default_registry()` in `src/tools/mod.rs`. Notable categories:
 
@@ -23,13 +23,16 @@ See `default_registry()` in `src/tools/mod.rs`. Notable categories:
   `cache_create_directory`), `list_pages`, `read_page`, `save_page`,
   `delete_page`.
 
-## Teammate additions
+## Code and Teammate network tools
 
-`teammate_registry()` adds internet-facing tools: `web_search`, `fetch_url`,
-`http_request`, browser automation, plus GitHub tools (`create_issue`,
+Both `code_registry()` and `teammate_registry()` include internet-facing
+tools: `web_search`, `fetch_url`, `http_request`, browser automation, plus GitHub tools (`create_issue`,
 `comment_on_issue`, `create_pull_request`, and the pull/issue readers). It also
 brings the delegation, memory, routines, scheduling, profile, and notification
-tools.
+tools to Teammates. Code additionally receives its Code-only Git and file
+operations (`git_commit`, `git_switch`, `git_stash`, `move_file`, `delete_file`,
+and `run_checks`). Installed plugins and configured MCP servers are registered
+in the interactive Code runtimes as well.
 
 ## Permission model
 

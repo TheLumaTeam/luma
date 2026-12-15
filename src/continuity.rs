@@ -315,6 +315,7 @@ async fn summarize<M: Model>(model: &M, previous: Option<&str>, turns: &[Turn]) 
                 ),
             },
         ],
+        tools: vec![],
     };
     let mut stream = model.stream(request).await?;
     let mut summary = String::new();

@@ -29,8 +29,9 @@ build, test, format, or otherwise verify a project. Teammates also have network
 tools (`web_search`, `fetch_url`, and `http_request`) when their network
 permission allows them.
 
-Teammates also receive first-party GitHub and browser tools when network access
-is enabled:
+Teammates also receive first-party GitHub tools when network access is enabled.
+The `browser_automate` tool is available to Code and Teammates only when the
+optional Browser use component (Playwright + Chromium) is installed:
 
 | Tool | Purpose | Permission |
 | --- | --- | --- |
@@ -57,7 +58,8 @@ click, fill, press, and screenshot steps. Screenshots must be written inside
 the task workspace. Set `LUMA_NODE_BIN` or `LUMA_PLAYWRIGHT_MODULE` when a
 packaged runtime cannot locate Node.js or Playwright. Install the Playwright
 Chromium browser with `npx playwright install chromium` when it is not already
-available. The browser session is isolated and closed at the end of each
+available. Install Browser use during setup or later with the installer. The
+browser session is isolated and closed at the end of each
 invocation. Browser traffic passes through a local proxy that resolves each
 destination once and connects to that exact IP, preventing a second Chromium
 DNS lookup from changing the destination. Public HTTP/HTTPS use ports 80/443;

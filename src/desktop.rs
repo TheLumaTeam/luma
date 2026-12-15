@@ -45,6 +45,21 @@ fn dashboard_assets_dir() -> Option<PathBuf> {
     })
 }
 
+/// The tool inventory shown in Desktop must match the runtime registry,
+/// including optional components and externally configured tools.
+fn available_code_tool_names() -> Result<Vec<String>> {
+    let mut registry = crate::tools::code_registry();
+    crate::plugins::register_enabled_tools(&mut registry)?;
+    crate::mcp::register_enabled_tools(&mut registry)?;
+    let mut names = registry.names();
+    if crate::install::component_enabled("computer-vm") {
+        names.extend(["computer_inspect".to_owned(), "computer_control".to_owned()]);
+    }
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
 // ============================================================
 // Server
 // ============================================================
@@ -137,6 +152,16 @@ impl DesktopServer {
             },
         )
         .await?;
+
+        // The gateway owns scheduled/background work independently from this
+        // short-lived UI protocol process. Start it after sending `Ready` so
+        // its cold startup and database reconciliation cannot delay the UI
+        // connection handshake.
+        tokio::spawn(async {
+            if let Err(error) = crate::gateway::ensure_running().await {
+                tracing::error!(%error, "could not start the persistent Luma gateway");
+            }
+        });
 
         if let Err(error) = crate::tools::browser_session::remove_orphaned_profiles(&self.runtime) {
             tracing::warn!(%error, "could not check for orphaned browser data");
@@ -2290,7 +2315,10 @@ fn make_voice_responder(
             });
         }
 
-        let request = crate::model::CompletionRequest { messages };
+        let request = crate::model::CompletionRequest {
+            messages,
+            tools: vec![],
+        };
         let mut chunks = Vec::new();
         let stream = model.stream(request);
         // Drive the async stream on the shared responder runtime.
@@ -2507,14 +2535,14 @@ fn execute_core_command(id: &str, query: Option<&str>) -> Result<String> {
             Ok(serde_json::to_string_pretty(&json!({
                 "workspace": workspace.display().to_string(),
                 "instruction_files": instructions,
-                "available_tools": crate::tools::code_registry().names(),
+                "available_tools": available_code_tool_names()?,
                 "skills": crate::tools::skills::ListSkills.execute("{}").unwrap_or_else(|error| format!("Unavailable: {error}")),
                 "saved_memory": { "project": project_memory, "user": user_memory },
                 "scope_note": "This is an inventory of context sources available to Luma. It is not a byte-for-byte dump of the private model request; provider system prompts and hidden runtime instructions are not exposed here."
             }))?)
         }
         "version" => Ok(format!("Luma Core v{}", env!("CARGO_PKG_VERSION"))),
-        "tools" => Ok(crate::tools::code_registry().names().join("\n")),
+        "tools" => Ok(available_code_tool_names()?.join("\n")),
         "skills" => crate::tools::skills::ListSkills.execute("{}"),
         "plugins" => Ok(serde_json::to_string_pretty(
             &crate::plugins::PluginManager.list()?,
@@ -2655,11 +2683,33 @@ async fn computer_request(
     computer_id: &str,
     action: serde_json::Value,
 ) -> Result<serde_json::Value> {
+    use crate::computer::setup;
     use serde_json::json;
     let name = action
         .get("action")
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| anyhow::anyhow!("Computer action is required."))?;
+    // Setup has to work while the computer tools are turned off.
+    match name {
+        "setup_status" => return setup::status(manager, computer_id),
+        "setup" => {
+            setup::begin(manager, computer_id)?;
+            return setup::status(manager, computer_id);
+        }
+        "set_enabled" => {
+            let enabled = action
+                .get("enabled")
+                .and_then(serde_json::Value::as_bool)
+                .ok_or_else(|| anyhow::anyhow!("Computer action requires `enabled`."))?;
+            setup::set_enabled(enabled)?;
+            return setup::status(manager, computer_id);
+        }
+        _ => {}
+    }
+    anyhow::ensure!(
+        crate::install::component_enabled("computer-vm"),
+        "Luma Computer is turned off. Turn it on in Settings → Computer."
+    );
     if name == "computers" {
         return Ok(json!(manager.list()?));
     }
@@ -2683,12 +2733,32 @@ async fn computer_request(
                 .get("network_access")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false);
-            Ok(json!(manager.create_with_options(
-                name,
-                crate::computer::ComputerOptions { network_access },
-            )?))
+            let defaults = crate::computer::ComputerOptions::default();
+            Ok(json!(
+                manager.create_with_options(
+                    name,
+                    crate::computer::ComputerOptions {
+                        network_access,
+                        memory_mb: action
+                            .get("memory_mb")
+                            .and_then(serde_json::Value::as_u64)
+                            .and_then(|value| u32::try_from(value).ok())
+                            .unwrap_or(defaults.memory_mb),
+                        cpu_count: action
+                            .get("cpu_count")
+                            .and_then(serde_json::Value::as_u64)
+                            .and_then(|value| u8::try_from(value).ok())
+                            .unwrap_or(defaults.cpu_count),
+                        disk_gb: action
+                            .get("disk_gb")
+                            .and_then(serde_json::Value::as_u64)
+                            .and_then(|value| u8::try_from(value).ok())
+                            .unwrap_or(defaults.disk_gb),
+                    },
+                )?
+            ))
         }
-        "start" => Ok(json!(manager.start(computer_id)?)),
+        "start" => Ok(json!(manager.start(computer_id).await?)),
         "stop" => Ok(json!(manager.stop(computer_id).await?)),
         "restart" => Ok(json!(manager.restart(computer_id).await?)),
         "remove" => {
@@ -2704,14 +2774,34 @@ async fn computer_request(
                 .get("network_access")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(current.options.network_access);
-            Ok(json!(manager.set_options(
-                computer_id,
-                crate::computer::ComputerOptions { network_access },
-            )?))
+            Ok(json!(
+                manager.set_options(
+                    computer_id,
+                    crate::computer::ComputerOptions {
+                        network_access,
+                        memory_mb: action
+                            .get("memory_mb")
+                            .and_then(serde_json::Value::as_u64)
+                            .and_then(|value| u32::try_from(value).ok())
+                            .unwrap_or(current.options.memory_mb),
+                        cpu_count: action
+                            .get("cpu_count")
+                            .and_then(serde_json::Value::as_u64)
+                            .and_then(|value| u8::try_from(value).ok())
+                            .unwrap_or(current.options.cpu_count),
+                        disk_gb: action
+                            .get("disk_gb")
+                            .and_then(serde_json::Value::as_u64)
+                            .and_then(|value| u8::try_from(value).ok())
+                            .unwrap_or(current.options.disk_gb),
+                    },
+                )?
+            ))
         }
         "get" => Ok(json!(manager.get(computer_id)?)),
         "status" => {
-            let computer = manager.start(computer_id)?;
+            // Looking at a computer must not download or boot it.
+            let computer = manager.get(computer_id)?;
             Ok(json!({
                 "computer": computer,
                 "processes": manager.list_processes(computer_id).await?,
@@ -3177,5 +3267,25 @@ mod core_command_tests {
                 .to_string()
                 .contains("active session")
         );
+    }
+}
+
+#[cfg(test)]
+mod computer_request_tests {
+    #[tokio::test]
+    async fn looking_at_a_computer_does_not_start_it() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = crate::computer::ComputerManager::open(root.path()).unwrap();
+        let computer = manager.create("test").unwrap();
+
+        let result = super::computer_request(
+            &manager,
+            &computer.id,
+            serde_json::json!({ "action": "status" }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result["computer"]["status"], "created");
     }
 }

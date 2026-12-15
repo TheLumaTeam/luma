@@ -107,6 +107,9 @@ pub fn default_registry() -> ToolRegistry {
     tools.register(ReadPage);
     tools.register(SavePage);
     tools.register(DeletePage);
+    if crate::install::component_enabled("browser") {
+        tools.register(browser::BrowserAutomate::default());
+    }
     tools
 }
 
@@ -115,6 +118,7 @@ pub fn default_registry() -> ToolRegistry {
 /// they never receive these.
 pub fn code_registry() -> ToolRegistry {
     let mut tools = default_registry();
+    register_personal_network_tools(&mut tools);
     tools.register(code::GitCommit);
     tools.register(code::GitSwitch);
     tools.register(code::GitStash);
@@ -128,10 +132,16 @@ pub fn code_registry() -> ToolRegistry {
 /// Teammates receive the same local capabilities plus explicit network tools.
 pub fn teammate_registry() -> ToolRegistry {
     let mut tools = default_registry();
+    register_personal_network_tools(&mut tools);
+    tools
+}
+
+/// Network tools shared by Code and Teammates. Availability is separate from
+/// permission: each agent still needs network access in its permission profile.
+fn register_personal_network_tools(tools: &mut ToolRegistry) {
     tools.register(web::WebSearch);
     tools.register(web::FetchUrl);
     tools.register(web::HttpRequest);
-    tools.register(browser::BrowserAutomate::default());
     tools.register(github::GetRepository);
     tools.register(github::ListIssues);
     tools.register(github::ListPullRequests);
@@ -142,7 +152,6 @@ pub fn teammate_registry() -> ToolRegistry {
     tools.register(github::CreateIssue);
     tools.register(github::CommentOnIssue);
     tools.register(github::CreatePullRequest);
-    tools
 }
 
 pub trait Tool: Send + Sync {
@@ -154,6 +163,16 @@ pub trait Tool: Send + Sync {
     /// Existing tools inherit a useful default from their user-facing description.
     fn model_guide(&self) -> &str {
         self.description()
+    }
+
+    /// JSON Schema sent to model providers for native function calling.
+    /// Tools can override this with a precise schema; the permissive default
+    /// preserves compatibility with existing tools while enabling dispatch.
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {}
+        })
     }
 
     fn execute(&self, input: &str) -> Result<String>;
@@ -218,6 +237,7 @@ pub struct ToolMetadata {
     pub name: String,
     pub description: String,
     pub guide: String,
+    pub input_schema: serde_json::Value,
 }
 
 pub struct ToolRegistry {
@@ -295,6 +315,7 @@ impl ToolRegistry {
                 name: tool.name().to_owned(),
                 description: tool.description().to_owned(),
                 guide: tool.model_guide().to_owned(),
+                input_schema: tool.input_schema(),
             })
             .collect();
         metadata.sort_by(|left, right| left.name.cmp(&right.name));
@@ -399,10 +420,12 @@ mod tests {
     }
 
     #[test]
-    fn teammates_keep_every_code_tool_and_add_personal_agent_network_tools() {
+    fn code_and_teammates_both_get_personal_agent_network_tools() {
         let code = default_registry();
+        let code_mode = code_registry();
         let teammates = teammate_registry();
         let code_tools = code.names();
+        let code_mode_tools = code_mode.names();
         let teammate_tools = teammates.names();
 
         assert!(code_tools.iter().all(|name| teammate_tools.contains(name)));
@@ -445,11 +468,23 @@ mod tests {
             "github_create_issue",
             "github_comment_on_issue",
             "github_create_pull_request",
-            "browser_automate",
         ] {
             assert!(teammate_tools.iter().any(|tool| tool == name));
-            assert!(!code_tools.iter().any(|tool| tool == name));
+            assert!(code_mode_tools.iter().any(|tool| tool == name));
         }
+        assert!(code_mode_tools.iter().all(|name| {
+            teammate_tools.contains(name)
+                || [
+                    "git_commit",
+                    "git_switch",
+                    "git_stash",
+                    "move_file",
+                    "delete_file",
+                    "run_checks",
+                ]
+                .contains(&name.as_str())
+        }));
+        assert!(code_tools.iter().any(|tool| tool == "browser_automate"));
         for name in [
             "github_get_repository",
             "github_list_issues",
