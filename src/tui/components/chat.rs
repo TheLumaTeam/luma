@@ -516,14 +516,17 @@ impl<'a> ChatView<'a> {
             ),
         };
 
+        let border_style = if message.role == MessageRole::User {
+            Style::default().fg(ratatui::style::Color::Gray)
+        } else {
+            Style::default().fg(self.theme.space)
+        };
+
         // Header
         lines.push(Line::from(vec![
-            Span::styled("╭─", Style::default().fg(self.theme.space)),
+            Span::styled("╭─", border_style),
             Span::styled(title, title_style),
-            Span::styled(
-                "────────────────────────",
-                Style::default().fg(self.theme.space),
-            ),
+            Span::styled("────────────────────────", border_style),
         ]));
 
         // ========================================================
@@ -535,7 +538,7 @@ impl<'a> ChatView<'a> {
         for line in renderer.render(&message.content) {
             let mut spans = Vec::with_capacity(line.spans.len() + 1);
 
-            spans.push(Span::styled("│ ", Style::default().fg(self.theme.space)));
+            spans.push(Span::styled("│ ", border_style));
 
             spans.extend(line.spans);
 
@@ -551,7 +554,7 @@ impl<'a> ChatView<'a> {
             };
 
             lines.push(Line::from(vec![
-                Span::styled("│ ", Style::default().fg(self.theme.space)),
+                Span::styled("│ ", border_style),
                 Span::styled(cursor, Style::default().fg(self.theme.glow)),
             ]));
         }
@@ -559,7 +562,7 @@ impl<'a> ChatView<'a> {
         // Footer
         lines.push(Line::from(Span::styled(
             "╰────────────────────────",
-            Style::default().fg(self.theme.space),
+            border_style,
         )));
     }
 
