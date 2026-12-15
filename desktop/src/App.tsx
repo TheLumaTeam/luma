@@ -29,6 +29,7 @@ import { VoiceIcon, VoiceStrip } from "./components/VoiceMode";
 import { useVoiceConversation } from "./renderer/hooks/useVoiceConversation";
 import PagesView from "./components/PagesView";
 import ComputerPanel from "./components/ComputerPanel";
+import { ComputerSettings } from "./components/ComputerSettings";
 
 import type { SetupConfig, SetupModel, SetupProvider } from "./stores/setupStore";
 import { useSetupStore } from "./stores/setupStore";
@@ -73,7 +74,7 @@ import { MascotCustomizer } from "./components/MascotCustomizer";
 import { getProfileDisplayName, useProfileStore } from "./stores/profileStore";
 
 type AppMode = "agent" | "ide" | "teammates";
-type SettingsSection = "appearance" | "general" | "providers" | "gateway" | "voice" | "behavior" | "extensions";
+type SettingsSection = "appearance" | "general" | "providers" | "gateway" | "voice" | "behavior" | "extensions" | "computer";
 type NavigationSnapshot = { mode: AppMode; chatId: string | null; settingsOpen: boolean; settingsSection: SettingsSection };
 type TitlebarStatus = { text: string; color: "blue" | "green" | "amber" | "red" | "muted" };
 type TeammateToolRun = { id: string; name: string; input: string; durationMs?: number; failed?: boolean; diff?: string; output?: string; error?: string };
@@ -877,6 +878,7 @@ function SettingsPanel({
             Behavior
           </SettingsNavButton>
           <SettingsNavButton active={section === "extensions"} onClick={() => setSection("extensions")}>Extensions</SettingsNavButton>
+          <SettingsNavButton active={section === "computer"} onClick={() => setSection("computer")}>Computer</SettingsNavButton>
         </div>
 
         <div className="min-w-0 flex-1 overflow-y-auto p-4">
@@ -1099,6 +1101,7 @@ function SettingsPanel({
 
           {section === "voice" && <VoicePanel />}
           {section === "extensions" && <ExtensionsPanel />}
+          {section === "computer" && <ComputerSettings />}
         </div>
       </div>
     </>
@@ -1930,7 +1933,7 @@ function Sidebar({ mode, onOpenChat, onOpenTeammates, onProjectFolderChange, tea
             }
           }}>
             <div className="luma-profile-menu-heading"><strong>{displayName}</strong><span>Personal preferences</span></div>
-            {([ ["appearance", "Appearance"], ["general", "General"], ["providers", "Providers"], ["behavior", "Behavior"], ["gateway", "Gateway"], ["voice", "Voice"], ["extensions", "Extensions"] ] as const).map(([section, label]) => <button key={section} type="button" role="menuitem" onClick={() => { setProfileMenuOpen(false); onSettings(section); }}><span>{label}</span>{section === "appearance" ? <span className="luma-profile-menu-shortcut">{modifierLabel()},</span> : null}</button>)}
+            {([ ["appearance", "Appearance"], ["general", "General"], ["providers", "Providers"], ["behavior", "Behavior"], ["gateway", "Gateway"], ["voice", "Voice"], ["extensions", "Extensions"], ["computer", "Computer"] ] as const).map(([section, label]) => <button key={section} type="button" role="menuitem" onClick={() => { setProfileMenuOpen(false); onSettings(section); }}><span>{label}</span>{section === "appearance" ? <span className="luma-profile-menu-shortcut">{modifierLabel()},</span> : null}</button>)}
           </div>}
         </div>
         <button type="button" className="luma-sidebar-settings" aria-label="Settings" title="Settings" onClick={() => onSettings("general")}>
@@ -5159,7 +5162,6 @@ function CoreConnectionScreen({ state, error, onRetry, onSwitchCore }: {
   }
 
   return <div className="luma-connection-screen" role={state === "failed" ? "alert" : "status"} aria-live="polite">
-    <div className="luma-connection-mark">L</div>
     {state === "connecting" ? <>
       <span className="luma-connection-spinner" aria-hidden="true" />
       <p className="luma-connection-title">Connecting...</p>

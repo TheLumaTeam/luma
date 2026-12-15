@@ -1,9 +1,9 @@
 # Installation
 
 Luma's installer creates a self-contained user installation for the Rust Core,
-Ink terminal client, embedded dashboard, Electron Desktop app, and browser
-automation runtime. It does not require Rust, Bun, Node.js, or a project
-checkout to be present first.
+Ink terminal client, embedded dashboard, and Desktop app. Browser automation
+and the Computer VM are optional components. It does not require Rust, Bun,
+Node.js, or a project checkout to be present first.
 
 ## macOS and Linux
 
@@ -23,12 +23,23 @@ Luma Desktop is installed as an application. On macOS it is
 installer adds a launcher entry and icon under `~/.local/share` (or
 `XDG_DATA_HOME`). The `luma-desktop` command still works.
 
-It also installs pinned Node.js, Bun, Playwright, Chromium, and a platform
-build of ripgrep. On Debian/Ubuntu, it installs Chromium's system libraries
-and Git when missing. On macOS, Git must be available through the Xcode
-Command Line Tools. Other Linux distributions need Git and Chromium's shared
-libraries installed by their system package manager before browser automation
-can run.
+It installs pinned Node.js, Bun, and a platform build of ripgrep. In an
+interactive terminal, it asks whether to install Browser use and the Computer
+VM. Browser use adds Playwright and Chromium. The Computer VM adds QEMU and
+matching UEFI firmware. If the installer has no TTY or detects CI, it installs
+all available components automatically. Set `LUMA_COMPONENTS` to a comma-
+separated list (`browser,computer-vm`) to select components non-interactively.
+On Debian/Ubuntu, the installer adds Chromium's system libraries and Git when
+needed. On macOS, Git must be available through the Xcode Command Line Tools.
+Other Linux distributions need Git and Chromium's shared libraries installed
+by their system package manager before browser automation can run.
+
+When selected, Luma Computers run Debian Linux virtual machines. On macOS, the
+installer uses Homebrew to install QEMU when it is missing; Homebrew must be
+available. On Debian/Ubuntu Linux, it installs QEMU, UEFI firmware, OpenSSH,
+and the ISO image tool when missing. Other Linux distributions must provide
+`qemu-system-*`, `qemu-img`, EDK2 UEFI firmware, OpenSSH, and `genisoimage`,
+`mkisofs`, or `xorriso`. Windows VM support is not available yet.
 
 Supported shell targets:
 
@@ -49,6 +60,10 @@ Windows x64 is supported. Luma Desktop is added to the Start menu and to
 **Installed apps**; `luma-desktop` also works. The installer uses `winget` to
 install Git for Windows if it is not already available. Open a new terminal
 afterwards so the user PATH update takes effect.
+Browser use is optional on Windows too; Computer VM is not supported there.
+Set `$env:LUMA_COMPONENTS = "browser"` before running the installer to install
+Browser use non-interactively. CI and non-interactive installs include all
+components supported by that platform.
 
 ## Setup during installation
 
@@ -58,6 +73,7 @@ Before the large downloads, the installer asks for:
 - the model provider, endpoint, API key if needed, and model, then tests the
   connection;
 - the default workspace folder for Luma Desktop (your home folder by default).
+- whether to install Browser use and the Computer VM (interactive installs).
 
 If model settings already exist, it offers to keep them. Setup is skipped when
 there is no terminal or when `LUMA_SKIP_SETUP=1` is set. If it is skipped,
@@ -66,6 +82,21 @@ wizard when no model settings exist. To run it later, use
 `~/.local/share/luma/bin/luma-core setup`, or
 `%LOCALAPPDATA%\Luma\bin\luma-core.exe setup` on Windows.
 
+To add or change optional components later, rerun the installer and pass the
+complete desired component set. For example, this installs both optional
+components:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/TheLumaTeam/luma/main/scripts/install.sh | LUMA_COMPONENTS=browser,computer-vm bash
+```
+
+Use `LUMA_COMPONENTS=browser` for Browser use only, or
+`LUMA_COMPONENTS=computer-vm` for the Computer VM only. Use
+`LUMA_COMPONENTS=none` to disable both. The installer updates the existing
+application in place and preserves user configuration. Interactive upgrades
+keep the existing component selection; non-interactive and CI installs select
+all platform-supported components unless `LUMA_COMPONENTS` is set.
+
 API keys are stored as plain text in `config.toml`. On macOS and Linux only your
 user account can read the file.
 
@@ -73,8 +104,8 @@ user account can read the file.
 
 Core writes `install.json` in the Luma configuration directory. An installed
 Desktop app uses it to find the installed Core, and Core then finds its own
-Node.js, Playwright, and ripgrep, however it was started. `LUMA_BINARY` and a
-custom core chosen in Settings take priority.
+Node.js, optional Playwright, and ripgrep, however it was started. `LUMA_BINARY`
+and a custom core chosen in Settings take priority.
 
 ## Installed layout
 
@@ -85,7 +116,7 @@ custom core chosen in Settings take priority.
 ├── desktop/                # Linux and Windows; on macOS the app is in ~/Applications
 ├── runtime/
 │   ├── node/
-│   └── node_modules/       # Bun, Playwright, and platform ripgrep
+│   └── node_modules/       # Bun, platform ripgrep, and optional Playwright
 ├── bundle.json
 └── LICENSE
 ```

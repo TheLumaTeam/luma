@@ -468,18 +468,6 @@ button:focus-visible {
 .luma-fatal-error h1 { margin: 0; font-size: 16px; font-weight: 650; }
 .luma-fatal-error p { max-width: 640px; margin: 0; color: var(--luma-text-muted); font-size: 12px; overflow-wrap: anywhere; }
 .luma-fatal-error button { margin-top: 6px; border-radius: 6px; background: var(--luma-accent); padding: 7px 13px; color: var(--luma-on-accent); font-size: 12px; }
-.luma-connection-mark {
-  display: grid;
-  width: 42px;
-  height: 42px;
-  margin-bottom: 10px;
-  place-items: center;
-  border: 1px solid var(--luma-border-strong);
-  border-radius: 10px;
-  color: var(--luma-text);
-  font-size: 21px;
-  font-weight: 700;
-}
 .luma-connection-spinner {
   width: 17px;
   height: 17px;

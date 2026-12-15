@@ -147,8 +147,11 @@ impl ComputerControl {
         Self {
             manager,
             description: format!(
-                "Operate your persistent Luma Computer `{}`. Its workspace is `{}`. Input JSON actions: `start`, `stop`, `restart`, `write_file` (path, content), `create_directory` (path), `move_path` (from, to), `delete_path` (path), `start_process` (command), `write_stdin` (process_id, input), `close_stdin` (process_id), or `stop_process` (process_id). Use computer_inspect to read files, list directories, and inspect process output. Terminal commands run in the isolated computer and its files persist between tasks. Network access: {}.",
+                "Operate your persistent Luma Computer `{}`. It is a Debian Linux virtual machine with {} MiB RAM, {} vCPUs, and a {} GiB virtual disk. Its workspace is shared with `{}` on the host. Input JSON actions: `start`, `stop`, `restart`, `write_file` (path, content), `create_directory` (path), `move_path` (from, to), `delete_path` (path), `start_process` (command), `write_stdin` (process_id, input), `close_stdin` (process_id), or `stop_process` (process_id). Use computer_inspect to read files, list directories, and inspect process output. Guest disk and workspace files persist between tasks. Network access: {}.",
                 computer.id,
+                computer.options.memory_mb,
+                computer.options.cpu_count,
+                computer.options.disk_gb,
                 computer.workspace.display(),
                 if computer.options.network_access {
                     "enabled"
@@ -192,9 +195,14 @@ impl Tool for ComputerControl {
         let request: ControlRequest = serde_json::from_str(input)
             .context("computer_control expects a JSON object with an action")?;
         match request {
-            ControlRequest::Start => Ok(serde_json::to_string(
-                &self.manager.start(&self.computer.id)?,
-            )?),
+            ControlRequest::Start => {
+                let manager = self.manager.clone();
+                let computer_id = self.computer.id.clone();
+                Ok(serde_json::to_string(&run_async(
+                    self.runtime.clone(),
+                    async move { manager.start(&computer_id).await },
+                )?)?)
+            }
             ControlRequest::Stop => {
                 let manager = self.manager.clone();
                 let computer_id = self.computer.id.clone();
@@ -302,7 +310,12 @@ mod tests {
         let computer = manager
             .get_or_create_for_owner("agent_test", "test computer")
             .unwrap();
-        manager.start(&computer.id).unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(manager.start(&computer.id))
+            .unwrap();
         let mut registry = ToolRegistry::new();
         register(
             &mut registry,

@@ -72,7 +72,7 @@ install_node() {
   local runtime="$1" archive checksums expected extract_dir
   archive="node-v${NODE_VERSION}-${NODE_PLATFORM}.tar.xz"
   checksums="${TMP_DIR}/SHASUMS256.txt"
-  log "Installing Node.js ${NODE_VERSION} (required by browser automation)"
+  log "Installing Node.js ${NODE_VERSION} runtime"
   download "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt" "$checksums"
   expected="$(awk -v name="$archive" '$2 == name || $2 == "*" name { print $1; exit }' "$checksums")"
   [[ -n "$expected" ]] || fail "Node.js checksum not found for ${archive}."
@@ -83,6 +83,74 @@ install_node() {
   tar -xJf "${TMP_DIR}/${archive}" -C "$extract_dir"
   rm -rf "$runtime/node"
   mv "$extract_dir/node-v${NODE_VERSION}-${NODE_PLATFORM}" "$runtime/node"
+}
+
+vm_runtime_ready() {
+  local qemu_name firmware_ready=false
+  case "$TARGET" in
+    aarch64-apple-darwin|aarch64-unknown-linux-gnu)
+      qemu_name="qemu-system-aarch64"
+      [[ -f /opt/homebrew/share/qemu/edk2-aarch64-code.fd && -f /opt/homebrew/share/qemu/edk2-arm-vars.fd ]] && firmware_ready=true
+      [[ -f /usr/local/share/qemu/edk2-aarch64-code.fd && -f /usr/local/share/qemu/edk2-arm-vars.fd ]] && firmware_ready=true
+      [[ -f /usr/share/AAVMF/AAVMF_CODE.fd && -f /usr/share/AAVMF/AAVMF_VARS.fd ]] && firmware_ready=true
+      [[ -f /usr/share/edk2/aarch64/QEMU_EFI-pflash.raw && -f /usr/share/edk2/aarch64/vars-template-pflash.raw ]] && firmware_ready=true
+      [[ -f /usr/share/qemu-efi-aarch64/QEMU_EFI.fd && -f /usr/share/qemu-efi-aarch64/QEMU_VARS.fd ]] && firmware_ready=true
+      [[ -f /usr/share/qemu-efi-aarch64/QEMU_EFI.fd && -f /usr/share/qemu-efi-aarch64/vars-template-pflash.raw ]] && firmware_ready=true ;;
+    x86_64-apple-darwin|x86_64-unknown-linux-gnu)
+      qemu_name="qemu-system-x86_64"
+      [[ -f /opt/homebrew/share/qemu/edk2-x86_64-code.fd && -f /opt/homebrew/share/qemu/edk2-x86_64-vars.fd ]] && firmware_ready=true
+      [[ -f /usr/local/share/qemu/edk2-x86_64-code.fd && -f /usr/local/share/qemu/edk2-x86_64-vars.fd ]] && firmware_ready=true
+      [[ -f /usr/share/OVMF/OVMF_CODE.fd && -f /usr/share/OVMF/OVMF_VARS.fd ]] && firmware_ready=true
+      [[ -f /usr/share/OVMF/OVMF_CODE_4M.fd && -f /usr/share/OVMF/OVMF_VARS_4M.fd ]] && firmware_ready=true
+      [[ -f /usr/share/edk2/ovmf/OVMF_CODE.fd && -f /usr/share/edk2/ovmf/OVMF_VARS.fd ]] && firmware_ready=true
+      [[ -f /usr/share/edk2/x64/OVMF_CODE.fd && -f /usr/share/edk2/x64/OVMF_VARS.fd ]] && firmware_ready=true ;;
+  esac
+  command -v "$qemu_name" >/dev/null 2>&1 \
+    && command -v qemu-img >/dev/null 2>&1 \
+    && command -v ssh >/dev/null 2>&1 \
+    && command -v ssh-keygen >/dev/null 2>&1 \
+    && [[ "$firmware_ready" == true ]] \
+    && { [[ "$(uname -s)" == Darwin ]] || command -v genisoimage >/dev/null 2>&1 || command -v mkisofs >/dev/null 2>&1 || command -v xorriso >/dev/null 2>&1; }
+}
+
+ensure_vm_runtime() {
+  [[ "$TARGET" != *windows* ]] || return 0
+  if vm_runtime_ready; then return 0; fi
+
+  if [[ "$(uname -s)" == Darwin ]]; then
+    if ! command -v brew >/dev/null 2>&1; then
+      if [[ -x /opt/homebrew/bin/brew ]]; then
+        PATH="/opt/homebrew/bin:$PATH"
+        export PATH
+      elif [[ -x /usr/local/bin/brew ]]; then
+        PATH="/usr/local/bin:$PATH"
+        export PATH
+      fi
+    fi
+    command -v brew >/dev/null 2>&1 || fail 'Luma Computers require QEMU and EDK2 firmware. Install Homebrew, then run: brew install qemu'
+    log 'Installing QEMU and UEFI firmware for Luma Computers'
+    brew install qemu
+  elif [[ "$(uname -s)" == Linux && -x "$(command -v apt-get 2>/dev/null || true)" ]]; then
+    local packages=(qemu-utils genisoimage openssh-client)
+    case "$TARGET" in
+      aarch64-unknown-linux-gnu) packages+=(qemu-system-arm qemu-efi-aarch64) ;;
+      x86_64-unknown-linux-gnu) packages+=(qemu-system-x86 ovmf) ;;
+    esac
+    log 'Installing QEMU, UEFI firmware, and cloud-init image tools for Luma Computers'
+    if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+      apt-get update
+      apt-get install -y "${packages[@]}"
+    elif command -v sudo >/dev/null 2>&1; then
+      sudo apt-get update
+      sudo apt-get install -y "${packages[@]}"
+    else
+      fail 'Luma Computers require QEMU, UEFI firmware, OpenSSH, and genisoimage. Re-run with sudo available.'
+    fi
+  else
+    fail 'Luma Computers require QEMU, qemu-img, OpenSSH, EDK2 UEFI firmware, and an ISO creation tool. Install these with your Linux distribution package manager.'
+  fi
+
+  vm_runtime_ready || fail 'QEMU was installed, but its system binary, UEFI firmware, or image tools are still missing.'
 }
 
 install_path_hint() {
@@ -404,6 +472,42 @@ run_setup() {
   printf 'Set up later in Luma Desktop, or run: "%s/bin/luma-core" setup\n' "$LUMA_HOME"
 }
 
+select_components() {
+  local answer has_tty=false
+  if { exec 3< "$TTY"; } 2>/dev/null; then
+    [[ -t 3 ]] && has_tty=true
+    exec 3<&-
+  fi
+  if [[ -n "${LUMA_COMPONENTS:-}" ]]; then
+    if [[ "$LUMA_COMPONENTS" == none ]]; then COMPONENTS=""; else COMPONENTS="$LUMA_COMPONENTS"; fi
+  elif [[ "${CI:-}" == true || "${CI:-}" == 1 || "$has_tty" != true ]]; then
+    COMPONENTS="computer-vm,browser"
+  elif [[ -f "$LUMA_HOME/components" ]]; then
+    COMPONENTS="$(cat "$LUMA_HOME/components")"
+  else
+    COMPONENTS=""
+    printf '\nOptional Luma components\n'
+    printf 'Install the Computer VM (QEMU + Debian guest)? [y/N] '
+    IFS= read -r answer < "$TTY" || answer=""
+    case "$answer" in y|Y|yes|YES|Yes) COMPONENTS="computer-vm" ;; esac
+    printf 'Install Browser use (Playwright + Chromium)? [y/N] '
+    IFS= read -r answer < "$TTY" || answer=""
+    case "$answer" in
+      y|Y|yes|YES|Yes) COMPONENTS="${COMPONENTS:+$COMPONENTS,}browser" ;;
+    esac
+  fi
+  local component
+  IFS=',' read -r -a selected <<< "$COMPONENTS"
+  for component in "${selected[@]}"; do
+    [[ "$component" == computer-vm || "$component" == browser ]] \
+      || fail "unknown optional component: $component (available: computer-vm,browser)"
+  done
+}
+
+component_enabled() {
+  [[ ",${COMPONENTS}," == *",$1,"* ]]
+}
+
 # Quotes a path for the Exec key of a desktop entry.
 desktop_exec_quote() {
   printf '%s' "$1" | sed -e 's/[\\"`$]/\\\\&/g' -e 's/%/%%/g' -e 's/^/"/' -e 's/$/"/'
@@ -468,6 +572,8 @@ command -v awk >/dev/null 2>&1 || fail 'awk is required.'
 resolve_target
 print_banner
 require_desktop_closed
+select_components
+if component_enabled computer-vm && [[ "$TARGET" != *windows* ]]; then ensure_vm_runtime; fi
 recover_interrupted_install
 if [[ "$(uname -s)" == "Darwin" && -e "$MAC_APP" ]] && ! is_luma_app "$MAC_APP"; then
   fail "$MAC_APP is a different application. Move or rename it, then run this installer again."
@@ -541,13 +647,16 @@ runtime="$TMP_DIR/runtime"
 mkdir -p "$runtime"
 install_node "$runtime"
 
-log "Installing pinned Bun and Playwright runtimes"
-"$runtime/node/bin/npm" install --prefix "$runtime" --no-save --no-audit --no-fund \
-  "bun@${BUN_VERSION}" "playwright@${PLAYWRIGHT_VERSION}" "@vscode/ripgrep@${RIPGREP_VERSION}"
+log "Installing pinned Bun and optional browser runtime"
+packages=("bun@${BUN_VERSION}" "@vscode/ripgrep@${RIPGREP_VERSION}")
+if component_enabled browser; then packages+=("playwright@${PLAYWRIGHT_VERSION}"); fi
+"$runtime/node/bin/npm" install --prefix "$runtime" --no-save --no-audit --no-fund "${packages[@]}"
 [[ "$("$runtime/node/bin/node" --version)" == "v${NODE_VERSION}" ]] || fail 'Node.js installation did not match the pinned version.'
 [[ "$("$runtime/node_modules/.bin/bun" --version)" == "$BUN_VERSION" ]] || fail 'Bun installation did not match the pinned version.'
-playwright_version="$("$runtime/node/bin/node" -e 'process.stdout.write(require(process.argv[1]).version)' "$runtime/node_modules/playwright/package.json")"
-[[ "$playwright_version" == "$PLAYWRIGHT_VERSION" ]] || fail 'Playwright installation did not match the pinned version.'
+if component_enabled browser; then
+  playwright_version="$("$runtime/node/bin/node" -e 'process.stdout.write(require(process.argv[1]).version)' "$runtime/node_modules/playwright/package.json")"
+  [[ "$playwright_version" == "$PLAYWRIGHT_VERSION" ]] || fail 'Playwright installation did not match the pinned version.'
+fi
 
 if ! command -v git >/dev/null 2>&1; then
   if [[ "$(uname -s)" == "Linux" ]] && command -v apt-get >/dev/null 2>&1; then
@@ -577,9 +686,11 @@ rg_binary="$runtime/node_modules/@vscode/ripgrep-${RIPGREP_PLATFORM}/bin/rg"
 "$rg_binary" --version >/dev/null
 git --version >/dev/null
 
-export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-${HOME}/.cache/ms-playwright}"
-mkdir -p "$PLAYWRIGHT_BROWSERS_PATH"
-if [[ "$(uname -s)" == "Linux" ]] && command -v apt-get >/dev/null 2>&1; then
+if component_enabled browser; then
+  export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-${HOME}/.cache/ms-playwright}"
+  mkdir -p "$PLAYWRIGHT_BROWSERS_PATH"
+fi
+if component_enabled browser && [[ "$(uname -s)" == "Linux" ]] && command -v apt-get >/dev/null 2>&1; then
   if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
     "$runtime/node/bin/node" "$runtime/node_modules/playwright/cli.js" install-deps chromium
   elif command -v sudo >/dev/null 2>&1; then
@@ -587,10 +698,12 @@ if [[ "$(uname -s)" == "Linux" ]] && command -v apt-get >/dev/null 2>&1; then
   else
     fail 'Linux browser dependencies require root or sudo. Re-run with sudo available.'
   fi
-elif [[ "$(uname -s)" == "Linux" ]]; then
+elif component_enabled browser && [[ "$(uname -s)" == "Linux" ]]; then
   log 'Skipping automatic Chromium system-library installation on this Linux distribution; install its Playwright Chromium dependencies before using browser automation.'
 fi
-"$runtime/node/bin/node" "$runtime/node_modules/playwright/cli.js" install chromium
+if component_enabled browser; then
+  "$runtime/node/bin/node" "$runtime/node_modules/playwright/cli.js" install chromium
+fi
 
 log "Installing Luma Core, Ink client, embedded dashboard, and Desktop app"
 require_desktop_closed
@@ -670,13 +783,16 @@ for bundled_skill in "${TMP_DIR}/luma/skills/"*/; do
 done
 install_path_hint
 if [[ "$supports_setup" == true ]]; then
-  "$LUMA_HOME/bin/luma-core" install-record "$LUMA_HOME" "$PLAYWRIGHT_BROWSERS_PATH" \
+  "$LUMA_HOME/bin/luma-core" install-record "$LUMA_HOME" "${PLAYWRIGHT_BROWSERS_PATH:-}" "$COMPONENTS" \
     || printf 'Could not record the installation; Luma Desktop will use the default location.\n'
 fi
+printf '%s\n' "$COMPONENTS" > "$LUMA_HOME/components"
 offer_gateway_autostart "$LUMA_HOME/bin/luma-core"
 
 printf '\n%s✓%s  Luma %s is ready.\n\n' "$C_SUCCESS" "$C_RESET" "$VERSION"
 printf '  %sDesktop%s   Open Luma from Spotlight, Launchpad, or your application launcher.\n' "$C_ACCENT" "$C_RESET"
 printf '  %sTerminal%s  Open a new terminal and run: %sluma%s\n' "$C_ACCENT" "$C_RESET" "$C_SUCCESS" "$C_RESET"
 printf '  %sCommands%s  luma · luma teammates · luma dashboard · luma-desktop\n' "$C_MUTED" "$C_RESET"
-printf '  %sRuntime%s   Bun %s · Node.js %s · Playwright %s + Chromium · ripgrep %s · Git\n\n' "$C_MUTED" "$C_RESET" "$BUN_VERSION" "$NODE_VERSION" "$PLAYWRIGHT_VERSION" "$RIPGREP_VERSION"
+printf '  %sRuntime%s   Bun %s · Node.js %s · ripgrep %s · Git' "$C_MUTED" "$C_RESET" "$BUN_VERSION" "$NODE_VERSION" "$RIPGREP_VERSION"
+if component_enabled browser; then printf ' · Playwright %s + Chromium' "$PLAYWRIGHT_VERSION"; fi
+printf '\n  %sComponents%s %s\n\n' "$C_MUTED" "$C_RESET" "${COMPONENTS:-none}"

@@ -10,9 +10,10 @@ workspace.
 ## Quick start
 
 The installer provisions Luma Core, the Ink client, embedded browser
-dashboard, Electron Desktop app, pinned Bun and Node.js runtimes, Playwright
-with Chromium, ripgrep, and the built-in Agent Skills. It installs Luma Desktop
-as an application and asks for your name, model provider, and default workspace.
+dashboard, Electron Desktop app, pinned Bun and Node.js runtimes, ripgrep, and
+the built-in Agent Skills. Interactive installs let you choose optional Browser
+use (Playwright + Chromium) and Computer VM (QEMU + Debian guest) components;
+non-interactive and CI installs include all components.
 Open Luma from Spotlight or Launchpad, your Linux application launcher, or the
 Windows Start menu.
 
@@ -74,8 +75,8 @@ release. To uninstall, use **Installed apps**, or run the saved PowerShell
 installer with `-Uninstall`.
 
 The platform release bundle includes the complete Electron Desktop app and
-its native dependencies alongside the Core, terminal, dashboard, and
-browser-automation runtime.
+its native dependencies alongside the Core, terminal, and dashboard. Browser
+automation and the Computer VM are optional runtime components.
 
 ## What Luma includes
 
@@ -85,6 +86,9 @@ browser-automation runtime.
 - Desktop and terminal clients, plus a local dashboard.
 - Persistent Teammates with conversation history, memory, schedules, and
   delegated work.
+- Optional persistent Debian Linux Computers backed by QEMU, with
+  per-computer disks, 1 GiB default memory, isolated networking, and shared
+  workspaces.
 - Durable task-action journals, crash recovery, reconciled retries, and
   persisted approval-aware plans.
 - A cross-agent Inbox, specialist role presets, and operational model/reliability
@@ -102,6 +106,7 @@ browser-automation runtime.
 - [Configuration and models](docs/configuration.md)
 - [Agent Skills](docs/skills.md)
 - [Persistent Teammates](docs/teammates.md)
+- [Luma Computers and virtual machines](docs/computer.md)
 - [Native plugins](docs/plugins.md)
 - [MCP integrations](docs/mcp.md)
 

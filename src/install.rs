@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 pub struct InstallRecord {
     pub luma_home: Option<String>,
     pub browsers_path: Option<String>,
+    pub components: Option<Vec<String>>,
     pub user_name: Option<String>,
     pub default_workspace: Option<String>,
 }
@@ -37,6 +38,7 @@ pub fn update_record(path: &Path, changes: InstallRecord) -> Result<()> {
     let record = InstallRecord {
         luma_home: changes.luma_home.or(current.luma_home),
         browsers_path: changes.browsers_path.or(current.browsers_path),
+        components: changes.components.or(current.components),
         user_name: changes.user_name.or(current.user_name),
         default_workspace: changes.default_workspace.or(current.default_workspace),
     };
@@ -50,6 +52,39 @@ pub fn update_record(path: &Path, changes: InstallRecord) -> Result<()> {
     fs::write(&temporary, serde_json::to_string_pretty(&record)?)
         .with_context(|| format!("Failed to write {}", temporary.display()))?;
     fs::rename(&temporary, path).with_context(|| format!("Failed to write {}", path.display()))
+}
+
+/// Whether an optional runtime component is installed for this user.
+/// Source builds and older installations default to all components enabled.
+pub fn component_enabled(component: &str) -> bool {
+    if cfg!(windows) && component == "computer-vm" {
+        return false;
+    }
+    let record = read_record(&record_path());
+    component_enabled_in(&record, component)
+}
+
+fn component_enabled_in(record: &InstallRecord, component: &str) -> bool {
+    record
+        .components
+        .as_ref()
+        .is_none_or(|components| components.iter().any(|item| item == component))
+}
+
+/// The component list with `component` added or removed. A missing list means
+/// that every component is enabled.
+pub fn with_component(
+    components: Option<Vec<String>>,
+    component: &str,
+    enabled: bool,
+) -> Vec<String> {
+    let mut components =
+        components.unwrap_or_else(|| vec!["computer-vm".to_owned(), "browser".to_owned()]);
+    components.retain(|item| item != component);
+    if enabled {
+        components.push(component.to_owned());
+    }
+    components
 }
 
 /// The installation containing `executable`, if it is `<home>/bin/<core>`
@@ -362,6 +397,36 @@ mod tests {
         assert_eq!(read_record(&path), InstallRecord::default());
         fs::write(&path, "{not json").unwrap();
         assert_eq!(read_record(&path), InstallRecord::default());
+    }
+
+    #[test]
+    fn legacy_records_enable_components_but_explicit_selection_is_respected() {
+        let legacy = InstallRecord::default();
+        assert!(component_enabled_in(&legacy, "browser"));
+        assert!(component_enabled_in(&legacy, "computer-vm"));
+
+        let selected = InstallRecord {
+            components: Some(vec!["browser".into()]),
+            ..Default::default()
+        };
+        assert!(component_enabled_in(&selected, "browser"));
+        assert!(!component_enabled_in(&selected, "computer-vm"));
+
+        let none = InstallRecord {
+            components: Some(Vec::new()),
+            ..Default::default()
+        };
+        assert!(!component_enabled_in(&none, "browser"));
+    }
+
+    #[test]
+    fn turning_one_component_off_keeps_the_others() {
+        assert_eq!(with_component(None, "computer-vm", false), ["browser"]);
+        assert_eq!(
+            with_component(Some(vec!["browser".into()]), "computer-vm", true),
+            ["browser", "computer-vm"]
+        );
+        assert!(with_component(Some(Vec::new()), "computer-vm", false).is_empty());
     }
 
     #[test]

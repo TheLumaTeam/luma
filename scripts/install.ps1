@@ -353,6 +353,16 @@ try {
     } else {
         Write-Step "Release $Version predates installer setup; set up Luma after installing."
     }
+    if ($env:LUMA_COMPONENTS) {
+        $InstallBrowser = ($env:LUMA_COMPONENTS -split ',') -contains "browser"
+    } elseif ($env:CI -in @("true", "1") -or [Console]::IsInputRedirected) {
+        $InstallBrowser = $true
+    } elseif (Test-Path (Join-Path $LumaHome "components")) {
+        $SavedComponents = (Get-Content (Join-Path $LumaHome "components") -Raw).Trim() -split ','
+        $InstallBrowser = $SavedComponents -contains "browser"
+    } else {
+        $InstallBrowser = (Read-Host "Install optional Browser use (Playwright + Chromium)? [y/N]") -match '^(y|yes)$'
+    }
     # Releases before the Tauri app shipped Electron, which brings its own browser.
     if ($Bundle.components -contains "tauri-desktop") { Install-WebView2 $Temp }
 
@@ -372,15 +382,19 @@ try {
     Move-Item (Join-Path $NodeExtract "node-v$NodeVersion-$NodePlatform") (Join-Path $RuntimeStage "node")
 
     $Npm = Join-Path $RuntimeStage "node\npm.cmd"
-    Write-Step "Installing pinned Bun and Playwright runtimes"
-    & $Npm install --prefix $RuntimeStage --no-save --no-audit --no-fund "bun@$BunVersion" "playwright@$PlaywrightVersion" "@vscode/ripgrep@$RipgrepVersion"
-    if ($LASTEXITCODE -ne 0) { throw "Could not install Bun and Playwright." }
+    Write-Step "Installing pinned Bun and ripgrep runtimes"
+    $Packages = @("bun@$BunVersion", "@vscode/ripgrep@$RipgrepVersion")
+    if ($InstallBrowser) { $Packages += "playwright@$PlaywrightVersion" }
+    & $Npm install --prefix $RuntimeStage --no-save --no-audit --no-fund @Packages
+    if ($LASTEXITCODE -ne 0) { throw "Could not install the required Node runtimes." }
     $Node = Join-Path $RuntimeStage "node\node.exe"
     $Bun = Join-Path $RuntimeStage "node_modules\bun\bin\bun.exe"
     if ((& $Node --version) -ne "v$NodeVersion") { throw "Node.js version verification failed." }
     if ((& $Bun --version) -ne $BunVersion) { throw "Bun version verification failed." }
-    $PlaywrightPackage = Join-Path $RuntimeStage "node_modules\playwright\package.json"
-    if ((Get-Content $PlaywrightPackage -Raw | ConvertFrom-Json).version -ne $PlaywrightVersion) { throw "Playwright version verification failed." }
+    if ($InstallBrowser) {
+        $PlaywrightPackage = Join-Path $RuntimeStage "node_modules\playwright\package.json"
+        if ((Get-Content $PlaywrightPackage -Raw | ConvertFrom-Json).version -ne $PlaywrightVersion) { throw "Playwright version verification failed." }
+    }
 
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
         if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { throw "Git is required. Install Git for Windows, then re-run this installer." }
@@ -393,11 +407,14 @@ try {
     & $Ripgrep --version | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "ripgrep verification failed." }
     git --version | Out-Null
-    $PlaywrightCli = Join-Path $RuntimeStage "node_modules\playwright\cli.js"
-    if (-not $env:PLAYWRIGHT_BROWSERS_PATH) { $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $env:LOCALAPPDATA "ms-playwright" }
-    $BrowsersPath = $env:PLAYWRIGHT_BROWSERS_PATH
-    & $Node $PlaywrightCli install chromium
-    if ($LASTEXITCODE -ne 0) { throw "Could not install Playwright Chromium." }
+    $BrowsersPath = ""
+    if ($InstallBrowser) {
+        $PlaywrightCli = Join-Path $RuntimeStage "node_modules\playwright\cli.js"
+        if (-not $env:PLAYWRIGHT_BROWSERS_PATH) { $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $env:LOCALAPPDATA "ms-playwright" }
+        $BrowsersPath = $env:PLAYWRIGHT_BROWSERS_PATH
+        & $Node $PlaywrightCli install chromium
+        if ($LASTEXITCODE -ne 0) { throw "Could not install Playwright Chromium." }
+    }
 
     Write-Step "Installing Luma Core, Ink client, embedded dashboard, and Desktop app"
     Assert-DesktopClosed
@@ -479,13 +496,17 @@ set "LUMA_VERSION=$BundleVersion"
     [Environment]::SetEnvironmentVariable("Path", ($UserPath -join ';'), "User")
 
     if ($SupportsSetup) {
-        & (Join-Path $BinDir "luma-core.exe") install-record $LumaHome $BrowsersPath
+        $Components = if ($InstallBrowser) { "browser" } else { "none" }
+        & (Join-Path $BinDir "luma-core.exe") install-record $LumaHome $BrowsersPath $Components
         if ($LASTEXITCODE -ne 0) { Write-Host "Could not record the installation; Luma Desktop will use the default location." }
     }
+    if ($InstallBrowser) { "browser" | Set-Content -NoNewline (Join-Path $LumaHome "components") }
+    else { "" | Set-Content -NoNewline (Join-Path $LumaHome "components") }
 
     Write-Step "Luma $Version installed"
     Write-Host "Commands: luma, luma teammates, luma dashboard, luma-desktop"
-    Write-Host "Runtime: Bun $BunVersion, Node.js $NodeVersion, Playwright $PlaywrightVersion + Chromium, ripgrep $RipgrepVersion, Git"
+    Write-Host "Runtime: Bun $BunVersion, Node.js $NodeVersion, ripgrep $RipgrepVersion, Git"
+    if ($InstallBrowser) { Write-Host "Optional component: Playwright $PlaywrightVersion + Chromium" }
     Write-Host "Luma is installed as an application. Open it from the Start menu."
     Write-Host "For the terminal client, open a new terminal and run: luma"
 }

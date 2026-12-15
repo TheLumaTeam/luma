@@ -1,8 +1,10 @@
-//! Persistent, isolated computers that agents can operate independently.
+//! Persistent Linux virtual machines that agents can operate independently.
 //!
-//! Each computer owns a durable workspace and a set of supervised terminal
-//! processes. The module has no dependency on agents, model providers, or UI
-//! transports, so another runtime can replace the implementation later.
+//! Each computer owns a durable workspace and a supervised Linux VM. The module
+//! has no dependency on agents, model providers, or UI transports.
+
+pub mod setup;
+mod vm;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -21,9 +23,11 @@ use std::{
     os::fd::{AsRawFd, FromRawFd},
     os::unix::ffi::OsStrExt,
 };
+#[cfg(test)]
+use tokio::process::Command;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    process::{Child, ChildStdin, Command},
+    process::{Child, ChildStdin},
     sync::Mutex as AsyncMutex,
 };
 
@@ -50,10 +54,28 @@ pub struct ComputerInfo {
 }
 
 /// Capabilities granted to processes running inside a computer.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct ComputerOptions {
     /// Allow processes to use the host network. Disabled by default.
     pub network_access: bool,
+    /// Memory assigned to the Linux guest, in MiB.
+    pub memory_mb: u32,
+    /// Virtual CPUs assigned to the guest.
+    pub cpu_count: u8,
+    /// Maximum virtual disk size, in GiB.
+    pub disk_gb: u8,
+}
+
+impl Default for ComputerOptions {
+    fn default() -> Self {
+        Self {
+            network_access: false,
+            memory_mb: 1024,
+            cpu_count: 2,
+            disk_gb: 8,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,6 +117,9 @@ pub struct ComputerManager {
     root: Arc<PathBuf>,
     processes: Arc<AsyncMutex<HashMap<String, HashMap<String, ProcessRecord>>>>,
     statuses: Arc<Mutex<HashMap<String, ComputerStatus>>>,
+    vm: vm::VmManager,
+    #[cfg(test)]
+    host_backend: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,9 +142,14 @@ impl ComputerManager {
         let root = root.canonicalize()?;
         set_private_permissions(&root)?;
         Ok(Self {
+            vm: vm::VmManager::open(root.clone()),
             root: Arc::new(root),
             processes: Arc::new(AsyncMutex::new(HashMap::new())),
             statuses: Arc::new(Mutex::new(HashMap::new())),
+            // Unit tests exercise the existing process supervisor without
+            // downloading and booting a full guest for every test case.
+            #[cfg(test)]
+            host_backend: cfg!(test),
         })
     }
 
@@ -192,6 +222,14 @@ impl ComputerManager {
 
     /// Attempt to acquire a computer without waiting for its current worker.
     pub fn try_acquire(&self, id: &str) -> Result<ComputerLease> {
+        self.try_acquire_if_available(id)?
+            .ok_or_else(|| anyhow!("this computer is already attached to another task"))
+    }
+
+    /// Attempt to acquire a computer without waiting, returning `None` when
+    /// another process currently owns it. Desktop startup uses this so a
+    /// previous session's lease cannot delay the Core ready handshake.
+    pub fn try_acquire_if_available(&self, id: &str) -> Result<Option<ComputerLease>> {
         let path = self.directory(id)?.join("computer.lock");
         let lock = OpenOptions::new()
             .create(true)
@@ -201,10 +239,8 @@ impl ComputerManager {
             .open(path)?;
         set_private_file_permissions(&self.directory(id)?.join("computer.lock"))?;
         match lock.try_lock() {
-            Ok(()) => Ok(ComputerLease { _lock: lock }),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                bail!("this computer is already attached to another task")
-            }
+            Ok(()) => Ok(Some(ComputerLease { _lock: lock })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
             Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
         }
     }
@@ -215,6 +251,7 @@ impl ComputerManager {
         options: ComputerOptions,
         owner_id: Option<String>,
     ) -> Result<ComputerInfo> {
+        validate_options(&options)?;
         let name = name.trim();
         if name.is_empty() || name.len() > 100 {
             bail!("computer name must contain between 1 and 100 characters");
@@ -253,13 +290,14 @@ impl ComputerManager {
             let Ok(state) = read_state(&entry.path()) else {
                 continue;
             };
-            let status = self
+            let stored_status = self
                 .statuses
                 .lock()
                 .map_err(|_| anyhow!("computer state lock was poisoned"))?
                 .get(&state.id)
                 .copied()
                 .unwrap_or(ComputerStatus::Stopped);
+            let status = self.current_status(&state.id, stored_status)?;
             computers.push(self.info(state, status));
         }
         computers.sort_by_key(|computer| computer.created_at);
@@ -268,27 +306,77 @@ impl ComputerManager {
 
     pub fn get(&self, id: &str) -> Result<ComputerInfo> {
         let state = read_state(&self.directory(id)?)?;
-        let status = self
+        let stored_status = self
             .statuses
             .lock()
             .map_err(|_| anyhow!("computer state lock was poisoned"))?
             .get(id)
             .copied()
             .unwrap_or(ComputerStatus::Stopped);
+        let status = self.current_status(id, stored_status)?;
         Ok(self.info(state, status))
     }
 
-    /// Change the capabilities granted to future processes in this computer.
+    fn current_status(&self, id: &str, stored: ComputerStatus) -> Result<ComputerStatus> {
+        #[cfg(test)]
+        if self.host_backend {
+            return Ok(stored);
+        }
+        if self.vm.is_active(id)? {
+            Ok(ComputerStatus::Running)
+        } else if stored == ComputerStatus::Running {
+            Ok(ComputerStatus::Stopped)
+        } else {
+            Ok(stored)
+        }
+    }
+
+    /// Change VM resources and network policy while the computer is stopped.
     pub fn set_options(&self, id: &str, options: ComputerOptions) -> Result<ComputerInfo> {
+        validate_options(&options)?;
         let directory = self.directory(id)?;
         let mut state = read_state(&directory)?;
+        if state.options != options && self.get(id)?.status == ComputerStatus::Running {
+            bail!("stop the computer before changing its VM resources or network access");
+        }
+        let vm_lock_path = directory.join("vm.lock");
+        if state.options != options && vm_lock_path.exists() {
+            let lock = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&vm_lock_path)?;
+            match lock.try_lock() {
+                Ok(()) => {}
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    bail!(
+                        "stop the computer in its owning Luma process before changing VM settings"
+                    )
+                }
+                Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+            }
+        }
+        if state.options.disk_gb != options.disk_gb && directory.join("vm/disk.qcow2").exists() {
+            bail!(
+                "the virtual disk size is fixed after the first VM boot; create a new computer to choose another size"
+            );
+        }
         state.options = options;
         write_state(&directory, &state)?;
         self.get(id)
     }
 
-    pub fn start(&self, id: &str) -> Result<ComputerInfo> {
+    pub async fn start(&self, id: &str) -> Result<ComputerInfo> {
         let info = self.get(id)?;
+        #[cfg(all(not(test), not(target_os = "windows")))]
+        self.vm
+            .start(id, &self.directory(id)?, &info.workspace, &info.options)
+            .await?;
+        #[cfg(test)]
+        if !self.host_backend {
+            self.vm
+                .start(id, &self.directory(id)?, &info.workspace, &info.options)
+                .await?;
+        }
         self.statuses
             .lock()
             .map_err(|_| anyhow!("computer state lock was poisoned"))?
@@ -318,6 +406,12 @@ impl ComputerManager {
             }
             processes.clear();
         }
+        #[cfg(not(test))]
+        self.vm.stop(id)?;
+        #[cfg(test)]
+        if !self.host_backend {
+            self.vm.stop(id)?;
+        }
         self.statuses
             .lock()
             .map_err(|_| anyhow!("computer state lock was poisoned"))?
@@ -329,12 +423,51 @@ impl ComputerManager {
 
     pub async fn restart(&self, id: &str) -> Result<ComputerInfo> {
         self.stop(id).await?;
-        self.start(id)
+        self.start(id).await
     }
 
     pub async fn remove(&self, id: &str) -> Result<()> {
+        let directory = self.directory(id)?;
+        #[cfg(unix)]
+        let _task_lease = {
+            let path = directory.join("computer.lock");
+            let lock = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&path)?;
+            set_private_file_permissions(&path)?;
+            match lock.try_lock() {
+                Ok(()) => lock,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    bail!("cannot remove a computer while a task is using it")
+                }
+                Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+            }
+        };
         self.stop(id).await?;
-        fs::remove_dir_all(self.directory(id)?)?;
+        #[cfg(unix)]
+        let _vm_lease = {
+            let path = directory.join("vm.lock");
+            let lock = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&path)?;
+            set_private_file_permissions(&path)?;
+            match lock.try_lock() {
+                Ok(()) => lock,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    bail!(
+                        "cannot remove a computer while its VM is running in another Luma process"
+                    )
+                }
+                Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+            }
+        };
+        fs::remove_dir_all(directory)?;
         self.statuses
             .lock()
             .map_err(|_| anyhow!("computer state lock was poisoned"))?
@@ -525,8 +658,38 @@ impl ComputerManager {
             bail!("command must contain between 1 and {MAX_COMMAND_BYTES} bytes");
         }
         let workspace = self.workspace(id)?;
+        #[cfg(test)]
         let options = self.get(id)?.options;
-        let mut process = sandboxed_command(&workspace, command, &options)?;
+        #[cfg(test)]
+        let mut process = if self.host_backend {
+            sandboxed_command(&workspace, command, &options)?
+        } else {
+            let mut process = self.vm.ssh_command(id, command)?;
+            process
+                .env_clear()
+                .env("HOME", workspace.join(".home"))
+                .env("TMPDIR", workspace.join(".tmp"))
+                .env(
+                    "PATH",
+                    "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+                )
+                .env("LANG", "en_US.UTF-8");
+            process
+        };
+        #[cfg(not(test))]
+        let mut process = {
+            let mut process = self.vm.ssh_command(id, command)?;
+            process
+                .env_clear()
+                .env("HOME", workspace.join(".home"))
+                .env("TMPDIR", workspace.join(".tmp"))
+                .env(
+                    "PATH",
+                    "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+                )
+                .env("LANG", "en_US.UTF-8");
+            process
+        };
         #[cfg(unix)]
         process.process_group(0);
         process
@@ -745,6 +908,19 @@ fn validate_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+fn validate_options(options: &ComputerOptions) -> Result<()> {
+    if !(512..=16_384).contains(&options.memory_mb) {
+        bail!("computer memory must be between 512 and 16384 MiB");
+    }
+    if !(1..=8).contains(&options.cpu_count) {
+        bail!("computer CPU count must be between 1 and 8");
+    }
+    if !(4..=128).contains(&options.disk_gb) {
+        bail!("computer disk size must be between 4 and 128 GiB");
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 fn path_components(relative: &str) -> Result<Vec<CString>> {
     let path = Path::new(relative);
@@ -935,6 +1111,7 @@ fn resolve_path(workspace: &Path, relative: &str, allow_missing: bool) -> Result
     Ok(current)
 }
 
+#[cfg(test)]
 fn sandboxed_command(
     workspace: &Path,
     command: &str,
@@ -1031,7 +1208,7 @@ fn sandboxed_command(
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(test, target_os = "macos"))]
 fn macos_profile(workspace: &Path, options: &ComputerOptions) -> String {
     let workspace = sbpl_quote(&workspace.to_string_lossy());
     let home = sbpl_quote(&dirs::home_dir().unwrap_or_default().to_string_lossy());
@@ -1044,11 +1221,12 @@ fn macos_profile(workspace: &Path, options: &ComputerOptions) -> String {
     profile
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(test, target_os = "macos"))]
 fn sbpl_quote(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+#[cfg(test)]
 fn configure_process_environment(
     process: &mut Command,
     workspace: &Path,
@@ -1294,7 +1472,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let manager = ComputerManager::open(root.path()).unwrap();
         let computer = manager.create("terminal test").unwrap();
-        manager.start(&computer.id).unwrap();
+        manager.start(&computer.id).await.unwrap();
         let process = manager
             .start_process(&computer.id, "printf hello; printf problem >&2")
             .await
@@ -1313,7 +1491,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let manager = ComputerManager::open(root.path()).unwrap();
         let computer = manager.create("process group test").unwrap();
-        manager.start(&computer.id).unwrap();
+        manager.start(&computer.id).await.unwrap();
         let process = manager
             .start_process(&computer.id, "sleep 30 & echo ready")
             .await
@@ -1333,7 +1511,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let manager = ComputerManager::open(root.path()).unwrap();
         let computer = manager.create("interactive terminal test").unwrap();
-        manager.start(&computer.id).unwrap();
+        manager.start(&computer.id).await.unwrap();
         let process = manager
             .start_process(&computer.id, "read line; printf 'received:%s' \"$line\"")
             .await
@@ -1357,7 +1535,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let manager = ComputerManager::open(root.path()).unwrap();
         let computer = manager.create("shutdown cleanup").unwrap();
-        manager.start(&computer.id).unwrap();
+        manager.start(&computer.id).await.unwrap();
         let marker = computer.workspace.join("should-not-exist.txt");
         let command = format!("sleep 0.5; touch '{}'", marker.display());
         manager.start_process(&computer.id, &command).await.unwrap();
@@ -1380,11 +1558,123 @@ mod tests {
                 "network enabled",
                 ComputerOptions {
                     network_access: true,
+                    ..ComputerOptions::default()
                 },
             )
             .unwrap();
         let reopened = ComputerManager::open(root.path()).unwrap();
         assert!(reopened.get(&online.id).unwrap().options.network_access);
+        assert_eq!(computer.options.memory_mb, 1024);
+        assert_eq!(computer.options.cpu_count, 2);
+        assert_eq!(computer.options.disk_gb, 8);
+    }
+
+    #[test]
+    fn vm_resource_limits_are_validated() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = ComputerManager::open(root.path()).unwrap();
+        assert!(manager.create("too little memory").is_ok());
+        assert!(
+            manager
+                .create_with_options(
+                    "invalid memory",
+                    ComputerOptions {
+                        memory_mb: 256,
+                        ..ComputerOptions::default()
+                    }
+                )
+                .is_err()
+        );
+        assert!(
+            manager
+                .create_with_options(
+                    "invalid CPU count",
+                    ComputerOptions {
+                        cpu_count: 0,
+                        ..ComputerOptions::default()
+                    }
+                )
+                .is_err()
+        );
+        assert!(
+            manager
+                .create_with_options(
+                    "invalid disk size",
+                    ComputerOptions {
+                        disk_gb: 2,
+                        ..ComputerOptions::default()
+                    }
+                )
+                .is_err()
+        );
+        let computer = manager.create("fixed disk").unwrap();
+        fs::create_dir_all(computer.workspace.parent().unwrap().join("vm")).unwrap();
+        fs::write(
+            computer.workspace.parent().unwrap().join("vm/disk.qcow2"),
+            b"disk",
+        )
+        .unwrap();
+        assert!(
+            manager
+                .set_options(
+                    &computer.id,
+                    ComputerOptions {
+                        disk_gb: 16,
+                        ..ComputerOptions::default()
+                    }
+                )
+                .is_err()
+        );
+        let legacy: ComputerOptions = serde_json::from_str(r#"{"network_access":true}"#).unwrap();
+        assert_eq!(legacy.memory_mb, 1024);
+        assert_eq!(legacy.cpu_count, 2);
+        assert_eq!(legacy.disk_gb, 8);
+    }
+
+    #[tokio::test]
+    async fn vm_settings_require_a_stopped_computer() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = ComputerManager::open(root.path()).unwrap();
+        let computer = manager.create("resource changes").unwrap();
+        manager.start(&computer.id).await.unwrap();
+        assert!(
+            manager
+                .set_options(
+                    &computer.id,
+                    ComputerOptions {
+                        memory_mb: 2048,
+                        ..ComputerOptions::default()
+                    }
+                )
+                .is_err()
+        );
+        manager.stop(&computer.id).await.unwrap();
+        assert_eq!(
+            manager
+                .set_options(
+                    &computer.id,
+                    ComputerOptions {
+                        memory_mb: 2048,
+                        ..ComputerOptions::default()
+                    }
+                )
+                .unwrap()
+                .options
+                .memory_mb,
+            2048
+        );
+    }
+
+    #[tokio::test]
+    async fn removing_a_computer_requires_no_active_task_lease() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = ComputerManager::open(root.path()).unwrap();
+        let computer = manager.create("leased computer").unwrap();
+        let lease = manager.acquire(&computer.id).unwrap();
+        assert!(manager.remove(&computer.id).await.is_err());
+        drop(lease);
+        manager.remove(&computer.id).await.unwrap();
+        assert!(manager.get(&computer.id).is_err());
     }
 
     #[test]
@@ -1414,8 +1704,20 @@ mod tests {
         let lease = manager.try_acquire(&first.id).unwrap();
         let second_manager = ComputerManager::open(root.path()).unwrap();
         assert!(second_manager.try_acquire(&first.id).is_err());
+        assert!(
+            second_manager
+                .try_acquire_if_available(&first.id)
+                .unwrap()
+                .is_none()
+        );
         drop(lease);
         assert!(second_manager.try_acquire(&first.id).is_ok());
+        assert!(
+            second_manager
+                .try_acquire_if_available(&first.id)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -1432,6 +1734,7 @@ mod tests {
             workspace,
             &ComputerOptions {
                 network_access: true,
+                ..ComputerOptions::default()
             },
         );
         assert!(!network_profile.contains("(deny network*)"));
@@ -1455,7 +1758,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let manager = ComputerManager::open(root.path()).unwrap();
         let computer = manager.create("macOS isolation test").unwrap();
-        manager.start(&computer.id).unwrap();
+        manager.start(&computer.id).await.unwrap();
         let process = manager.start_process(&computer.id, &command).await.unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
         let info = manager.process_info(&computer.id, &process).await.unwrap();

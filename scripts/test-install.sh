@@ -278,7 +278,7 @@ run_install() {
 run_install
 grep -q '/releases/download/v2.0.0-beta.1/' "$CALLS" || fail 'did not pick the latest published release'
 called setup
-called "install-record $LUMA_HOME $TEST_HOME/.cache/ms-playwright"
+called "install-record $LUMA_HOME $TEST_HOME/.cache/ms-playwright computer-vm,browser"
 [[ -x "$APP/Contents/MacOS/Luma" ]] || fail 'app is not in ~/Applications'
 [[ ! -e "$LUMA_HOME/desktop" ]] || fail 'macOS app was also left in LUMA_HOME'
 # The installed executables are signed ad hoc, innermost first, then checked.
@@ -317,7 +317,7 @@ called 'gateway stop'
 # Setup is skipped on request or without a terminal; the record is still saved.
 LUMA_SKIP_SETUP=1 run_install
 not_called '^setup$'
-called "install-record $LUMA_HOME $TEST_HOME/.cache/ms-playwright"
+called "install-record $LUMA_HOME $TEST_HOME/.cache/ms-playwright computer-vm,browser"
 LUMA_INSTALLER_TTY="$TEST_ROOT/no-terminal" run_install
 not_called '^setup$'
 grep -q 'luma-core" setup' "$TEST_ROOT/install.log" || fail 'did not say how to run setup later'
@@ -483,6 +483,7 @@ run_install --uninstall
 
 # Linux registers a launcher entry and an icon.
 export LUMA_TEST_OS=Linux
+export LUMA_COMPONENTS=browser
 export XDG_DATA_HOME="$TEST_HOME/data dir"
 ENTRY="$XDG_DATA_HOME/applications/luma.desktop"
 ICON="$XDG_DATA_HOME/icons/hicolor/512x512/apps/luma.png"
